@@ -21,6 +21,7 @@ jobs:
           sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
           xcodebuild -version | grep 'Xcode 16'
           plutil -lint Info.plist
+          python3 -m unittest discover -s scripts -v
           xcodegen generate
           xcodebuild -resolvePackageDependencies -project Prism4K.xcodeproj -scheme Prism4K
       - name: Compile and run XCTest
@@ -51,12 +52,23 @@ jobs:
           ditto -c -k --keepParent Payload Prism4K-unsigned.ipa
           unzip -tq Prism4K-unsigned.ipa
           unzip -Z1 Prism4K-unsigned.ipa | grep -x 'Payload/Prism4K.app/Prism4K'
+          python3 scripts/verify_ipa.py Prism4K-unsigned.ipa
           shasum -a 256 Prism4K-unsigned.ipa
+          for image in Prism4K Frameworks/AMSMB2.framework/AMSMB2; do
+            uuid=$(xcrun dwarfdump --uuid "$app/$image" | awk '/arm64/ {print $2}')
+            test -n "$uuid"
+            xcrun dwarfdump --uuid Prism4K.xcarchive/dSYMs/*.dSYM | grep -F "$uuid"
+          done
           echo 'Unsigned archive only. Sign and provision before installing on iPhone.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: Prism4K-unsigned
           path: ios/Prism4K-unsigned.ipa
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Prism4K-dSYMs
+          path: ios/Prism4K.xcarchive/dSYMs
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: failure()

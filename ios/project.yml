@@ -39,6 +39,7 @@ targets:
       - package: MPVKit
         product: MPVKit
       - package: AMSMB2
+        embed: true
       - sdk: Metal.framework
       - sdk: VideoToolbox.framework
   Prism4KTests:
