@@ -179,9 +179,14 @@ struct FilmSurface: UIViewRepresentable {
         route = "本地演示"
         let texts = ["风的声音","这一幕好美","本地演示 · 彩色弹幕","光影之间","留意远处的山","细节真好"]
         let colors = [0xFFD166,0x64D2FF,0xFF75AB,0x76F7C0,0xDD99FF,0xFFFFFF]
-        comments = (0..<210).compactMap { i in
-            Comment(Double(i)*0.35,i%13 == 0 ? "top":(i%11 == 0 ? "bottom":"scroll"),colors[i%6],texts[i%6],"本地演示")
+        var sampleRows = [Comment]()
+        for i in 0..<210 {
+            let index = i % texts.count
+            let mode: String = i.isMultiple(of:13) ? "top" : (i.isMultiple(of:11) ? "bottom":"scroll")
+            let instant: Double = Double(i) * 0.35
+            if let c = Comment(instant,mode,colors[index],texts[index],"本地演示") { sampleRows.append(c) }
         }
+        comments = sampleRows
         commentsRevision = UUID()
         commentStatus = "本地演示"
         p.seek(to:CMTime(seconds:15,preferredTimescale:600))
@@ -194,9 +199,9 @@ struct FilmSurface: UIViewRepresentable {
                     frame.position = p.currentTime().seconds
                     frame.duration = asset.duration.seconds
                     frame.size = "\(Int(size.width))×\(Int(size.height))"
-                    if let track = asset.tracks.first(where:{ $0.assetTrack?.mediaType == .video })?.assetTrack {
-                        frame.fps = Double(track.nominalFrameRate)
-                        frame.rate = Double(track.estimatedDataRate)/1e6
+                    if !frame.loaded, let track = asset.tracks.first(where:{ $0.assetTrack?.mediaType == .video })?.assetTrack {
+                        if let fps = try? await track.load(.nominalFrameRate) { frame.fps = Double(fps) }
+                        if let rate = try? await track.load(.estimatedDataRate) { frame.rate = Double(rate)/1e6 }
                     }
                     frame.loaded = true
                     waiting = false
