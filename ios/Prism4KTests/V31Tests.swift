@@ -230,4 +230,99 @@ final class V31Tests: XCTestCase {
         try subtitle.select { command in command.first == "sub-add" && command.last == "select" }
         XCTAssertNotNil(client.cached(item.key))
     }
+    func testSixOriginalShelvesAndRestrainedUnknownNames() {
+        let names = ["正在热映","杜比精选","高分经典","热门剧集","动画","纪录片"]
+        XCTAssertEqual(names.map(ShelfCopy.clean),names)
+        XCTAssertEqual(ShelfCopy.clean("杜比视界影院天花板"),"杜比精选")
+        XCTAssertEqual(ShelfCopy.clean("高分经典 · 爆炸级"),"高分经典")
+        XCTAssertEqual(ShelfCopy.clean("她的电影节"),"她的电影节")
+        XCTAssertTrue(BuiltInTMDBScraper.collections.contains { $0.0 == "高分经典" })
+        XCTAssertFalse(BuiltInTMDBScraper.collections.contains { $0.0 == "杜比精选" })
+    }
+    func testCompactPanelKeepsBothControlRowsClear() {
+        for h in [274.0,295,320,354,381,405,430,1024] {
+            let card = ControlGeometry.height(h)
+            XCTAssertTrue((150...256).contains(card))
+            XCTAssertGreaterThanOrEqual(h-8-54-card-(8+40),14)
+        }
+    }
+    func testPGCAnonymousSiteBoundaries() async throws {
+        let client = Transport.AnonymousPGC(mock)
+        defer { client.close() }
+        var order = [String]()
+        MockHTTP.reply = { req in
+            let host = try XCTUnwrap(req.url?.host)
+            order.append(host)
+            XCTAssertNil(req.value(forHTTPHeaderField:"Authorization"))
+            XCTAssertTrue(req.value(forHTTPHeaderField:"User-Agent")?.contains("Prism4K") == true)
+            if host == "www.bilibili.com" { return Stub("",code:302,["Location":"https://m.bilibili.com/"]) }
+            if host == "m.bilibili.com" { return Stub("ok") }
+            return Stub("",code:412)
+        }
+        try await client.visit()
+        await fails { try await client.json("https://api.bilibili.com/x/web-interface/search/type",[:]) }
+        await fails { try await client.json("https://api.bilibili.com.invalid/x",[:]) }
+        await fails { try await client.json("https://user@api.bilibili.com/x",[:]) }
+        XCTAssertEqual(order,["www.bilibili.com","m.bilibili.com","api.bilibili.com"])
+        MockHTTP.reply = { _ in Stub("",code:302,["Location":"https://unrelated.invalid/"]) }
+        await fails { try await client.visit() }
+    }
+    func testLongSegmentPlanAndSafeNames() {
+        XCTAssertEqual(SegmentFeed.plan(0),[])
+        XCTAssertEqual(SegmentFeed.plan(3),[0,1,2])
+        XCTAssertEqual(SegmentFeed.plan(17),Array(0..<17))
+        for n in [21,35,86,347,2880] {
+            let p = SegmentFeed.plan(n)
+            XCTAssertEqual(p.count,20)
+            XCTAssertEqual(Set(p).count,p.count)
+            XCTAssertEqual(Array(p.prefix(4)),[0,1,2,3])
+            XCTAssertEqual(p.last,n-1)
+            for (a,b) in zip(p,p.dropFirst()) { XCTAssertLessThanOrEqual(b-a,(n-4+15)/16) }
+        }
+        XCTAssertTrue(SegmentFeed.validName("t/v1/30000/60000"))
+        for bad in ["../secret","https://host/v","a//b","a%2Fb","a?b","a\\b","/v"] {
+            XCTAssertFalse(SegmentFeed.validName(bad))
+        }
+    }
+    func testOpeningThenSpreadAndPlaybackGap() async throws {
+        let parts = (0..<347).map { SegmentFeed.Segment(start:Double($0)*30,name:"t/v1/"+String($0)) }
+        let feed = SegmentFeed(platform:.tencent,id:"x1234567890",parts:parts)
+        MockHTTP.reply = { req in
+            let n = try XCTUnwrap(Int(req.url?.lastPathComponent ?? ""))
+            return Stub("{\"barrage_list\":[{\"time_offset\":\(n*30000),\"content\":\"x\"}]}")
+        }
+        let start = await CommentTimeline(feeds:[feed]).fill(.opening,http:http)
+        XCTAssertEqual(start.rows.map(\.timeSec),[0,30,60,90])
+        let spread = await start.fill(.spread,http:http)
+        XCTAssertEqual(spread.rows.count,20)
+        XCTAssertEqual(spread.rows.last?.timeSec,10380)
+        let restored = try JSONDecoder().decode(CommentTimeline.self,from:JSONEncoder().encode(spread))
+        XCTAssertEqual(restored.feeds[0].needed(at:5195),[173,174])
+        let sought = await restored.fill(.nearby(5195),http:http)
+        XCTAssertEqual(sought.rows.count,22)
+        XCTAssertTrue(sought.feeds[0].needed(at:5195).isEmpty)
+        MockHTTP.reply = { _ in XCTFail("duplicate request"); throw PrismError.denied }
+        let duplicate = await sought.fill(.nearby(5195),http:http)
+        XCTAssertEqual(sought.rows,duplicate.rows)
+        let stopped = Task {
+            try? await Task.sleep(nanoseconds:10_000_000)
+            return await sought.fill(.nearby(6200),http:http)
+        }
+        stopped.cancel()
+        let after = await stopped.value
+        XCTAssertEqual(sought.rows,after.rows)
+    }
+    func testLateIQAbsoluteSecondsAndInvalidNullReference() {
+        let xml = "<danmu><bulletInfo><name>a&#0;</name><showTime>4801</showTime><content>晚场</content></bulletInfo></danmu>"
+        let rows = CommentXML.read(Data(xml.utf8),offset:4800)
+        XCTAssertEqual(rows.first?.timeSec,4801)
+    }
+    func testBudgetHonorsSparseEndAgainstOpeningFlood() {
+        let early = (0..<600).map { Comment(Double($0)/100,"scroll",0,"x","test")! }
+        let end = [Comment(5200,"scroll",0,"mid","test")!,Comment(10390,"scroll",0,"last","test")!]
+        let sampled = CommentTimeline.balanced(early+early+end+end,limit:120)
+        XCTAssertEqual(sampled.count,120)
+        XCTAssertEqual(Set(sampled).count,120)
+        XCTAssertEqual(sampled.suffix(2).map(\.text),["mid","last"])
+    }
 }

@@ -97,7 +97,7 @@ struct Pan115Provider: CloudDriveProvider {
                 defer { stream.finish() }
                 let app = Self.appID
                 guard Pan115Wire.validApp(app) else {
-                    stream.yield(.unavailable("请先在「我的」填写获批的 115 AppID"))
+                    stream.yield(.unavailable("请在上方填写获批的 115 AppID 并保存"))
                     return
                 }
                 do {

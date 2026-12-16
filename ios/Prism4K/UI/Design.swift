@@ -278,9 +278,12 @@ struct CrystalSlider: View {
                 RoundedRectangle(cornerRadius:14,style:.continuous)
                     .fill(LinearGradient(colors:[.white,Ink.cyan],startPoint:.leading,endPoint:.trailing))
                     .frame(width:geo.size.width*fraction).shadow(color:Ink.cyan,radius:6)
-            }.pane(14).contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged {
-                apply(bounds.lowerBound + span * Double($0.location.x/max(geo.size.width,1)))
-            })
+            }.pane(14).contentShape(Rectangle())
+                .onTapGesture { p in apply(bounds.lowerBound + span * Double(p.x/max(geo.size.width,1))) }
+                .simultaneousGesture(DragGesture(minimumDistance:9).onChanged { drag in
+                    guard abs(drag.translation.width) > abs(drag.translation.height) else { return }
+                    apply(bounds.lowerBound + span * Double(drag.location.x/max(geo.size.width,1)))
+                })
         }.frame(height:30).accessibilityElement().accessibilityValue(String(format:"%.2f",value))
             .accessibilityAdjustableAction { apply(value + ($0 == .increment ? step:-step)) }
     }

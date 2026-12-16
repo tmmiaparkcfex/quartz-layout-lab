@@ -108,3 +108,24 @@ enum NavigationOrbit {
     }
     static func depth(_ offset: Double) -> Double { min(1,max(0,-offset/240)) }
 }
+
+enum ShelfCopy {
+    static let order = ["正在热映","杜比精选","高分经典","热门剧集","动画","纪录片"]
+    static func clean(_ title: String) -> String {
+        // Only remove promotional fragments, never classify a shelf by its index.
+        let blacklist = #"(?:爆炸[级]|盲盒[神]片|纯榨[洗]白|[洗]白|虫洞[跃]迁|[臻]映|[天]花板|(?:保底|免费)[真]\s*(?:4K)?)"#
+        guard title.capture(blacklist) != nil else { return title }
+        let stripped = title.replacingPattern(blacklist)
+            .trimmingCharacters(in:.whitespacesAndNewlines.union(.punctuationCharacters))
+        if stripped.contains("杜比") { return "杜比精选" }
+        if stripped.contains("高分") { return "高分经典" }
+        return stripped.isEmpty ? "更多影片":stripped
+    }
+}
+
+enum ControlGeometry {
+    // Safe-area height; reserve 40pt header, 14pt gap and the 52pt control dock.
+    static func height(_ available: Double) -> Double {
+        min(256,max(150,available-124))
+    }
+}

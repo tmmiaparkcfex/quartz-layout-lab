@@ -17,14 +17,19 @@ struct Theatre: View {
                     case 3: Profile(portal:portal)
                     default: HomeScreen(portal:portal)
                     }
-                    if app.expanded == nil && app.detail == nil { GravityCore().padding(.bottom,8) }
+                    if app.expanded == nil && app.detail == nil {
+                        LinearGradient(colors:[.clear,Ink.black.opacity(0.84)],startPoint:.top,endPoint:.bottom)
+                            .frame(height:88).ignoresSafeArea(edges:.bottom).allowsHitTesting(false)
+                        GravityCore()
+                    }
                 }
                 if let shelf = app.expanded { AllMovies(shelf:shelf,portal:portal).transition(.move(edge:.trailing)) }
                 if let focus = app.detail { Detail(focus:focus,portal:portal).id(focus.key).transition(.opacity) }
             }
             .blur(radius:app.preview == nil ? 0:18)
-            .allowsHitTesting(app.preview == nil && !app.binding && !app.adding && app.playing == nil)
+            .allowsHitTesting(app.preview == nil && !app.binding && !app.adding && !app.sourceGuide && app.playing == nil)
             if let focus = app.preview { Peek(focus:focus,portal:portal) }
+            if app.sourceGuide { SourceGuide().transition(.opacity) }
             if app.adding { AddSource() }
             if app.binding { BindCard() }
             if let selection = app.playing {
@@ -34,6 +39,33 @@ struct Theatre: View {
             DynamicPill().zIndex(9)
         }.frame(maxWidth:.infinity,maxHeight:.infinity).statusBarHidden(app.playing != nil)
         .onChange(of:app.playing != nil) { _,active in Orientation.movie(active) }
+    }
+}
+
+private struct SourceGuide: View {
+    @EnvironmentObject var app: Cinema
+    var body: some View {
+        ZStack {
+            Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
+                .onTapGesture { app.sourceGuide = false }
+            VStack(spacing:16) {
+                HStack {
+                    Text("选择播放来源").font(Ink.section)
+                    Spacer()
+                    Button { app.sourceGuide = false } label: { Image(systemName:"xmark").iconButton() }
+                        .accessibilityLabel("取消").accessibilityIdentifier("guideClose")
+                }
+                Text("目前只有影片资料。可以添加自己的片源，或连接影片服务。")
+                    .font(Ink.card).foregroundStyle(Ink.secondary)
+                Button { app.chooseSource(service:false) } label: {
+                    Label("去片库添加来源",systemImage:"plus").cta()
+                }.accessibilityIdentifier("guideLibrary")
+                Button { app.chooseSource(service:true) } label: {
+                    Label("去我的连接影片服务",systemImage:"network")
+                        .font(Ink.card).frame(maxWidth:.infinity,minHeight:46).bubble()
+                }.accessibilityIdentifier("guideService")
+            }.padding(20).pane(28,heavy:true).iridescent(28).padding(24)
+        }.accessibilityAddTraits(.isModal)
     }
 }
 
@@ -60,7 +92,7 @@ private struct GravityCore: View {
                     .transition(.opacity)
             }
             ZStack {
-                Circle().trim(from:0.5,to:1).stroke(Ink.rim,lineWidth:1.2)
+                Circle().trim(from:0.56,to:0.94).stroke(Ink.rim,lineWidth:1.2)
                     .frame(width:252,height:252).shadow(color:Ink.cyan,radius:6)
                     .scaleEffect(open ? 1:0.18).opacity(open ? 1:0).allowsHitTesting(false)
                 ForEach(0..<4,id:\.self) { i in
@@ -79,10 +111,14 @@ private struct GravityCore: View {
                         .accessibilityLabel(NavigationOrbit.titles[i]).accessibilityIdentifier("star\(i)")
                         .allowsHitTesting(open).accessibilityHidden(!open)
                 }
-                Image(systemName:icons[app.tab]).font(.system(size:21,weight:.medium))
+                ZStack {
+                    Image(systemName:icons[app.tab]).opacity(open ? 0:1).scaleEffect(open ? 0.74:1)
+                    Image(systemName:"xmark").opacity(open ? 1:0).scaleEffect(open ? 1:0.72)
+                        .rotationEffect(.degrees(open ? 0:-18))
+                }.font(.system(size:21,weight:.semibold))
                     .frame(width:58,height:58).bubble().iridescent()
                     .shadow(color:Ink.cyan.opacity(pulse ? 0.46:0.25),radius:pulse ? 19:9)
-                    .rotationEffect(.degrees(open ? 45:0)).contentShape(Circle())
+                    .contentShape(Circle())
                     .gesture(DragGesture(minimumDistance:0,coordinateSpace:.global).onChanged { drag in
                         let d = drag.translation
                         if hypot(d.width,d.height) > 16 {
@@ -95,10 +131,10 @@ private struct GravityCore: View {
                         if moved { go(chosen) } else { withAnimation(spring) { open.toggle() } }
                         moved = false
                     })
-                    .accessibilityElement().accessibilityLabel("导航").accessibilityIdentifier("orbit")
+                    .accessibilityElement().accessibilityLabel(open ? "收起导航":"导航").accessibilityIdentifier("orbit")
                     .accessibilityAddTraits(.isButton).accessibilityAction { withAnimation(spring) { open.toggle() } }
                     .onAppear { withAnimation(.easeInOut(duration:2.4).repeatForever()) { pulse = true } }
-            }.frame(width:58,height:58)
+            }.frame(width:58,height:58).padding(.bottom,8)
         }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.bottom)
     }
 }
@@ -257,7 +293,7 @@ private struct HomeScreen: View {
                         ContinueRail(portal:portal)
                         if !app.wall.isEmpty { Rail(shelf:Shelf(id:"personal",title:"我的片库",items:app.wall),portal:portal) }
                         ForEach(app.home.shelves) { shelf in Rail(shelf:shelf,portal:portal) }
-                    }.padding(.top,8).padding(.bottom,114)
+                    }.padding(.top,8).padding(.bottom,144)
                 }.coordinateSpace(name:"feed").scrollIndicators(.hidden)
                     .refreshable { await app.refresh() }
             }.task(id:current?.id) {
@@ -429,7 +465,7 @@ private struct Finder: View {
                     results("订阅源",local.filter { app.isSubscription($0) })
                     results("在线片库",online)
                     if local.isEmpty && online.isEmpty && !loading { Text("暂无匹配影片").foregroundStyle(Ink.secondary) }
-                }.padding(.bottom,112)
+                }.padding(.bottom,144)
             }.scrollDismissesKeyboard(.interactively)
         }.padding(.horizontal,18).padding(.top,18)
             .task(id:query) {

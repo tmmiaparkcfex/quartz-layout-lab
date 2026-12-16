@@ -102,7 +102,7 @@ struct BuiltInTMDBScraper {
     }
 
     static let collections = [
-        ("正在热映","movie/now_playing",""),("高分精选","movie/top_rated",""),
+        ("正在热映","movie/now_playing",""),("高分经典","movie/top_rated",""),
         ("热门剧集","tv/popular",""),("动画","discover/movie","16"),("纪录片","discover/movie","99")
     ]
     func collection(_ index: Int) async -> Shelf? {

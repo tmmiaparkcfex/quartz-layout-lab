@@ -57,6 +57,9 @@ struct FilmSurface: UIViewRepresentable {
     @Published var light = Ink.cyan
     private(set) var frameStamp = CACurrentMediaTime()
     private var commentTask: Task<Void,Never>?
+    private var fillTask: Task<Void,Never>?
+    private var timeline = CommentTimeline()
+    private var nextCheck = 0.0
     private var attachTask: Task<Void,Never>?
     private var manualSubtitle = false
     #if DEBUG && targetEnvironment(simulator)
@@ -68,15 +71,46 @@ struct FilmSurface: UIViewRepresentable {
         let key = custom ?? item.key
         let engine = store.danmaku
         commentTask?.cancel()
+        fillTask?.cancel()
+        fillTask = nil
+        timeline = CommentTimeline()
         commentStatus = "匹配中…"
         commentTask = Task {
-            let result = await engine.load(key,refresh:custom != nil)
+            let result = await engine.prepare(key,refresh:custom != nil) { [weak self] opening in
+                await self?.showComments(opening)
+            }
             guard !Task.isCancelled, active else { return }
-            comments = result
-            commentsRevision = UUID()
-            let groups = Dictionary(grouping:comments,by:\.source)
-            let names = groups.keys.sorted().map { "\($0) \(groups[$0]?.count ?? 0)" }
-            commentStatus = comments.isEmpty ? "暂无匹配弹幕" : names.joined(separator:" · ")
+            timeline = result
+            showComments(result.rows)
+            nextCheck = 0
+            fillGaps(at:frame.position)
+        }
+    }
+    private func showComments(_ rows: [Comment]) {
+        guard !Task.isCancelled, active else { return }
+        comments = rows
+        commentsRevision = UUID()
+        var counts = [String:Int]()
+        for c in rows { counts[c.source,default:0] += 1 }
+        let names = counts.keys.sorted().map { "\($0) \(counts[$0] ?? 0)" }
+        commentStatus = rows.isEmpty ? "暂无匹配弹幕" : names.joined(separator:" · ")
+    }
+    private func fillGaps(at t: Double) {
+        guard active, !timeline.feeds.isEmpty, commentsConfig.enabled, !dragging,
+              fillTask == nil, clock >= nextCheck else { return }
+        nextCheck = clock+3
+        let instant = max(0,t-commentsConfig.offset)
+        guard timeline.feeds.contains(where:{ !$0.needed(at:instant).isEmpty }) else { return }
+        let previous = timeline
+        let http = store.danmaku.http
+        fillTask = Task {
+            let updated = await previous.fill(.nearby(instant),http:http)
+            guard !Task.isCancelled, active else { return }
+            fillTask = nil
+            if updated.feeds.map(\.fetched) != previous.feeds.map(\.fetched) {
+                timeline = updated
+                showComments(updated.rows)
+            } else { nextCheck = clock+15 }
         }
     }
     func mount(_ input: MediaInput,refresh: Bool = false) {
@@ -192,6 +226,8 @@ struct FilmSurface: UIViewRepresentable {
         p.seek(to:CMTime(seconds:15,preferredTimescale:600))
         p.play()
         session = Task {
+            var measurements: SampleMeasurements?
+            if let asset = p.currentItem?.asset { measurements = await SampleMeasurements.read(asset) }
             while active && !Task.isCancelled {
                 if let asset = p.currentItem, asset.status == .readyToPlay, asset.duration.seconds.isFinite, p.currentTime().seconds.isFinite {
                     let size = asset.presentationSize
@@ -202,6 +238,19 @@ struct FilmSurface: UIViewRepresentable {
                     if !frame.loaded, let track = asset.tracks.first(where:{ $0.assetTrack?.mediaType == .video })?.assetTrack {
                         if let fps = try? await track.load(.nominalFrameRate) { frame.fps = Double(fps) }
                         if let rate = try? await track.load(.estimatedDataRate) { frame.rate = Double(rate)/1e6 }
+                    }
+                    if let metrics = measurements {
+                        frame.codec = metrics.video
+                        frame.audio = metrics.audio
+                        frame.color = metrics.color
+                        frame.hw = "AVPlayer"
+                        let end = min(metrics.rates.count,max(0,Int(frame.position)+1))
+                        rates = Array(metrics.rates.prefix(end).suffix(60))
+                        if let rate = rates.last { frame.rate = rate }
+                    }
+                    if let range = asset.loadedTimeRanges.first?.timeRangeValue {
+                        let cached = CMTimeRangeGetEnd(range).seconds-frame.position
+                        frame.cache = cached.isFinite ? max(0,cached):0
                     }
                     frame.loaded = true
                     waiting = false
@@ -309,6 +358,7 @@ struct FilmSurface: UIViewRepresentable {
                     }
                     frameStamp = CACurrentMediaTime()
                     frame = f
+                    if !paused && !f.seeking && clock >= seekGuard { fillGaps(at:f.position) }
                     if !mounted { mounted = true; mount(input) }
                     if clock-sample >= 3 && tuning.ambilight && !f.seeking && !paused {
                         sample = clock
@@ -408,6 +458,7 @@ struct FilmSurface: UIViewRepresentable {
     func stop() {
         active = false
         commentTask?.cancel()
+        fillTask?.cancel()
         attachTask?.cancel()
         #if DEBUG && targetEnvironment(simulator)
         simulatorPlayer?.pause()
@@ -440,6 +491,10 @@ struct FilmSurface: UIViewRepresentable {
         let target = min(max(t,0),frame.duration)
         frame.position = target
         seekGeneration += 1
+        fillTask?.cancel()
+        fillTask = nil
+        nextCheck = 0
+        fillGaps(at:target)
         frameStamp = CACurrentMediaTime()
         seekGuard = clock+0.65
         #if DEBUG && targetEnvironment(simulator)

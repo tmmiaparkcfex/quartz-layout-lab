@@ -6,7 +6,7 @@ struct Dashboard: View {
     private var f: Frame { player.frame }
     private var rows: [String] {
         ["视频  "+f.codec, "色彩  "+f.color, String(format:"同步  %.3f fps",f.fps),
-         "音频  "+f.audio, "Metal · "+(f.hw == "no" ? "软解":f.hw), "通道  "+player.route]
+         "音频  "+f.audio, f.hw == "AVPlayer" ? "解码  AVPlayer":"Metal · "+(f.hw == "no" ? "软解":f.hw), "通道  "+player.route]
     }
     var body: some View {
         VStack(spacing:6) {
@@ -16,13 +16,13 @@ struct Dashboard: View {
                 Text("已缓冲 \(Int(f.cache)) 秒").font(Ink.mono)
             }
             Chart(player.rates.indices,id:\.self) { index in
-                let x = index + 60 - player.rates.count
+                let x = index
                 AreaMark(x:.value("秒",x),y:.value("Mbps",player.rates[index]))
                     .interpolationMethod(.monotone)
                     .foregroundStyle(LinearGradient(colors:[Ink.cyan.opacity(0.6),.clear],startPoint:.top,endPoint:.bottom))
                 LineMark(x:.value("秒",x),y:.value("Mbps",player.rates[index]))
                     .interpolationMethod(.monotone).foregroundStyle(Ink.cyan)
-            }.chartXScale(domain:0...59).chartXAxis(.hidden).chartYAxis(.hidden).frame(height:42)
+            }.chartXScale(domain:0...max(1,player.rates.count-1)).chartXAxis(.hidden).chartYAxis(.hidden).frame(height:42)
             LineProgress(fraction:f.cache/60)
             LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:3),alignment:.leading,spacing:6) {
                 ForEach(rows.indices,id:\.self) { i in

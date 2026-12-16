@@ -7,27 +7,33 @@ struct BuiltInDanmakuEngine {
     var cache = EngineCache()
 
     func load(_ media: MediaKey,refresh: Bool = false) async -> [Comment] {
-        let path = "Danmaku/"+media.slot+".json"
-        if !refresh, let items: [Comment] = cache.load(path), !items.isEmpty { return items }
+        await prepare(media,refresh:refresh).rows
+    }
+    func prepare(_ media: MediaKey,refresh: Bool = false,
+                 opening: (([Comment]) async -> Void)? = nil) async -> CommentTimeline {
+        let path = "Danmaku/v2-"+media.slot+".json"
+        if !refresh, let saved: CommentTimeline = cache.load(path), !saved.rows.isEmpty { return saved }
+        guard !Task.isCancelled else { return CommentTimeline() }
         if let api, let req = try? api.request("danmaku/comments",query:media.query.map { URLQueryItem(name:$0.key,value:$0.value) } +
             [URLQueryItem(name:"refresh",value:refresh ? "true":"false")]),
            let bytes = try? await http.transport.data(req,limit:12_582_912),
            let obj = try? JSONSerialization.jsonObject(with:bytes) as? ObjectMap, obj["is_live"] as? Bool == true {
-            let rows = sorted(Comment.aggregated(obj))
-            if !rows.isEmpty { cache.save(rows,path); return rows }
+            let result = CommentTimeline(rows:CommentTimeline.balanced(Comment.aggregated(obj)))
+            if !result.rows.isEmpty && !Task.isCancelled { cache.save(result,path); return result }
         }
         async let b = try? bilibili(media)
         async let q = try? tencent(media)
         async let i = try? iqiyi(media)
         async let d = try? aggregate(media)
-        let groups = await [b,q,i,d]
-        let rows = sorted(groups.compactMap { $0 }.flatMap { $0 })
-        if !rows.isEmpty && !Task.isCancelled { cache.save(rows,path) }
-        return rows
-    }
-    func sorted(_ items: [Comment]) -> [Comment] {
-        var seen = Set<Comment>()
-        return Array(items.filter { seen.insert($0).inserted }.sorted { $0.timeSec < $1.timeSec }.prefix(60000))
+        let feeds = await [q,i].compactMap { $0 }
+        var result = await CommentTimeline(feeds:feeds).fill(.opening,http:http)
+        if !result.rows.isEmpty && !Task.isCancelled { await opening?(result.rows) }
+        result = await result.fill(.spread,http:http)
+        let others = await [b,d].compactMap { $0 }.flatMap { $0 }
+        guard !Task.isCancelled else { return CommentTimeline() }
+        if !others.isEmpty { result.rows = CommentTimeline.balanced(result.rows+others) }
+        if !result.rows.isEmpty { cache.save(result,path) }
+        return result
     }
 
     static func extra(_ value: String) -> Bool {
@@ -60,10 +66,12 @@ struct BuiltInDanmakuEngine {
     }
     private func bilibili(_ m: MediaKey) async throws -> [Comment] {
         let base = "https://api.bilibili.com"
-        let headers = ["Referer":"https://www.bilibili.com/"]
+        let site = Transport.AnonymousPGC(http.transport)
+        defer { site.close() }
+        try await site.visit()
         for channel in ["media_ft","media_bangumi"] {
-            guard let data = try? await http.json(base+"/x/web-interface/search/type",
-                ["search_type":channel,"keyword":m.title,"page":"1"],headers:headers) else { continue }
+            let data = try await site.json(base+"/x/web-interface/search/type",
+                ["search_type":channel,"keyword":m.title,"page":"1"])
             for row in data.mapAt("data").rows("result") {
                 var year: Int?
                 if let t = Double(row.str("pubtime")), (1...4102444800).contains(t) {
@@ -71,11 +79,11 @@ struct BuiltInDanmakuEngine {
                 }
                 guard Self.matches(row.str("title"),m,year:year), category(row.str("season_type_name"),m),
                       let id = Int(row.str("season_id")), id > 0 else { continue }
-                let detail = try await http.json(base+"/pgc/view/web/season",["season_id":String(id)],headers:headers)
+                let detail = try await site.json(base+"/pgc/view/web/season",["season_id":String(id)])
                 for ep in detail.mapAt("result").rows("episodes") {
                     guard episode(ep.str("title"),m), !Self.extra(ep.str("long_title")+ep.str("badge")),
                           full((Double(ep.str("duration")) ?? 0)/1000,m), let cid = Int(ep.str("cid")), cid > 0 else { continue }
-                    return CommentXML.read(try await http.bytes("https://comment.bilibili.com/\(cid).xml",headers:headers))
+                    return CommentXML.read(try await site.xml(cid))
                 }
             }
         }
@@ -98,7 +106,7 @@ struct BuiltInDanmakuEngine {
         }
         return nil
     }
-    private func tencent(_ m: MediaKey) async throws -> [Comment] {
+    func tencent(_ m: MediaKey) async throws -> SegmentFeed? {
         let url = "https://pbaccess.video.qq.com/trpc.videosearch.mobile_search.HttpMobileRecall/MbSearchHttp"
         let h = ["Referer":"https://v.qq.com/"]
         var match: String?
@@ -109,31 +117,25 @@ struct BuiltInDanmakuEngine {
             match = vid(info,m)
             if match != nil { break }
         }
-        guard let vid = match else { return [] }
+        guard let vid = match else { return nil }
         let base = "https://dm.video.qq.com/barrage/"
         let index = try await http.json(base+"base/"+vid,headers:h)
         let rows = index.rows("segment_index") + index.mapAt("segment_index").values.compactMap { $0 as? ObjectMap }
-        let names = rows.sorted { (Double($0.str("segment_start")) ?? 0) < (Double($1.str("segment_start")) ?? 0) }
-            .map { $0.str("segment_name") } + (index["segment_index"] as? [String] ?? [])
-        let valid = names.filter { $0.capture(#"^[a-z0-9_.-]{1,128}$"#) != nil && !$0.contains("..") }
-        return await sampled(Array(valid.prefix(600))) { name in
-            let data = try await http.json(base+"segment/\(vid)/"+name,headers:h)
-            return Comment.tencent(data)
+        var seen = Set<String>()
+        var parts = [SegmentFeed.Segment]()
+        for row in rows {
+            let name = row.str("segment_name")
+            guard let start = Double(row.str("segment_start")), (0...86400000).contains(start),
+                  SegmentFeed.validName(name), seen.insert(name).inserted else { continue }
+            parts.append(.init(start:start/1000,name:name))
         }
-    }
-    // Bound mobile prefetch cost and sample the whole runtime, as Stage 4.2
-    // does. Never present the sampled row count as an entire platform count.
-    private func sampled<T>(_ parts: [T],fetch: @escaping (T) async throws -> [Comment]) async -> [Comment] {
-        await withTaskGroup(of:[Comment].self) { group in
-            let limit = min(6,parts.count)
-            for n in 0..<limit {
-                let index = n*(parts.count-1)/max(1,limit-1)
-                group.addTask { (try? await fetch(parts[index])) ?? [] }
+        if parts.isEmpty, let names = index["segment_index"] as? [String] {
+            for (n,name) in names.enumerated() where SegmentFeed.validName(name) && seen.insert(name).inserted {
+                parts.append(.init(start:Double(n)*30,name:name))
             }
-            var result = [Comment]()
-            for await rows in group { result += rows.prefix(5000) }
-            return result
         }
+        guard !parts.isEmpty, parts.count <= 2880 else { return nil }
+        return SegmentFeed(platform:.tencent,id:vid,parts:parts.sorted { $0.start < $1.start })
     }
     func iqiyiID(_ data: ObjectMap,_ m: MediaKey) -> (String,Int)? {
         for row in data.mapAt("data").rows("templates") {
@@ -153,14 +155,12 @@ struct BuiltInDanmakuEngine {
         }
         return nil
     }
-    private func iqiyi(_ m: MediaKey) async throws -> [Comment] {
+    func iqiyi(_ m: MediaKey) async throws -> SegmentFeed? {
         let h = ["Referer":"https://www.iqiyi.com/"]
         let data = try await http.json("https://mesh.if.iqiyi.com/portal/lw/search/homePageV3",["key":m.title],headers:h)
-        guard let (id,count) = iqiyiID(data,m) else { return [] }
-        return await sampled(Array(1...count)) { n in
-            let url = "https://cmts.iqiyi.com/bullet/\(id.suffix(4).prefix(2))/\(id.suffix(2))/\(id)_300_\(n).z"
-            return CommentXML.read(try await http.bytes(url,headers:h),offset:Double(n-1)*300)
-        }
+        guard let (id,count) = iqiyiID(data,m) else { return nil }
+        let parts = (0..<count).map { SegmentFeed.Segment(start:Double($0)*300,name:String($0+1)) }
+        return SegmentFeed(platform:.iqiyi,id:id,parts:parts)
     }
     private func aggregate(_ m: MediaKey) async throws -> [Comment] {
         guard !custom.isEmpty, let base = BuiltInTVBoxImporter.webURL(custom), base.query == nil else { return [] }

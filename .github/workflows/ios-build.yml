@@ -23,9 +23,10 @@ jobs:
           plutil -lint Info.plist
           python3 -m unittest discover -s scripts -v
           # Public test media lives only in Debug; no API key is used by UI tests.
-          for image in gEU2QniE6E77NI6lCU6MxlNBvIx 8b8R8l88Qje9dn9OE8PY05Nxl1X ilRyazdMJwN05exqhwK4tMKBYZs rAiYTfKGqDCRIIqo664sY9XZIvQ; do
+          for image in gEU2QniE6E77NI6lCU6MxlNBvIx 8b8R8l88Qje9dn9OE8PY05Nxl1X gajva2L0rPYkEWjzgFlBXCAVBE5 rAiYTfKGqDCRIIqo664sY9XZIvQ \
+                       l98Zns4oQe1BSvbF4hJ8oL6VSf0 xuAIuYSmsUzKlUMBFGVZaWsY3DZ lCySuYjhXix3FzQdS4oceDDrXKI dUnrbrn2FeqfdpGRArPZeWPsS2g; do
             size=w780
-            case "$image" in ilRy*|rAiY*) size=w1280;; esac
+            case "$image" in rAiY*) size=w1280;; xuAI*|lCyS*|dUnr*) size=w342;; esac
             curl --fail --retry 3 --max-time 30 -sS "https://image.tmdb.org/t/p/$size/$image.jpg" -o "Prism4K/sim-$image.jpg"
           done
           curl --fail --retry 3 --max-time 40 -sS 'https://media.w3.org/2010/05/sintel/trailer.mp4' -o Prism4K/sim-clip.mp4

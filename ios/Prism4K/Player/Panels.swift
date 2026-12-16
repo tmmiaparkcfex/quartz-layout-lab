@@ -24,22 +24,30 @@ struct ControlPanel: View {
 
     var body: some View {
         if kind == .episodes { EpisodeDrawer(player:player,close:close) }
-        else { ScrollView {
-            VStack(alignment:.leading,spacing:12) {
+        else {
+            VStack(alignment:.leading,spacing:8) {
                 HStack {
                     Text(kind.rawValue).font(Ink.section)
                     Spacer()
-                    Button(action:close) { Image(systemName:"xmark").iconButton(30) }
+                    Image(systemName:"chevron.up.chevron.down").font(.caption).foregroundStyle(Ink.secondary)
+                        .accessibilityLabel("上下滚动查看更多参数")
+                    Button(action:close) { Image(systemName:"xmark").iconButton(32) }
+                        .accessibilityLabel("收起面板").accessibilityIdentifier("panelClose")
                 }
-                switch kind {
-                case .subtitles: subtitles
-                case .audio: audio
-                case .video: video; Text("播放速度"); speed
-                case .comments: CommentPanel(player:player)
-                case .episodes: EmptyView()
-                }
-            }.font(Ink.card).padding(16)
-        }.scrollIndicators(.hidden).tint(Ink.cyan) }
+                ScrollView {
+                    VStack(alignment:.leading,spacing:8) {
+                        switch kind {
+                        case .subtitles: subtitles
+                        case .audio: audio
+                        case .video: video; Text("播放速度"); speed
+                        case .comments: CommentPanel(player:player)
+                        case .episodes: EmptyView()
+                        }
+                    }.padding(.trailing,5).frame(maxWidth:.infinity,alignment:.leading)
+                }.scrollIndicators(.visible).scrollIndicatorsFlash(onAppear:true)
+                    .scrollDismissesKeyboard(.interactively).accessibilityIdentifier("panelScroll")
+            }.font(Ink.card).padding(12).tint(Ink.cyan)
+        }
     }
     @ViewBuilder var subtitles: some View {
         Switcher(choices:["字幕轨道","在线匹配"],index:$player.tuning.group)
@@ -196,8 +204,8 @@ struct EpisodeDrawer: View {
                         }
                     }
                 }
-            }.scrollIndicators(.hidden)
-        }.padding(18)
+            }.scrollIndicators(.visible)
+        }.padding(12)
     }
 }
 
@@ -209,7 +217,7 @@ private struct CommentPanel: View {
     @State private var episode = ""
     @State private var edit = false
     var body: some View {
-        VStack(alignment:.leading,spacing:10) {
+        VStack(alignment:.leading,spacing:8) {
             CrystalToggle("在线彩色弹幕",isOn:$player.commentsConfig.enabled)
                 .onChange(of:player.commentsConfig.enabled) { _,on in
                     if on && player.comments.isEmpty { player.match() }
@@ -238,7 +246,7 @@ private struct CommentPanel: View {
             row("速度",$player.commentsConfig.speed,0.5...3,0.1)
             row("偏移（秒）",$player.commentsConfig.offset,-20...20,0.25)
             CrystalToggle("屏蔽顶部",isOn:$player.commentsConfig.blockTop)
-            CrystalToggle("屏蔽底部",isOn:$player.commentsConfig.blockBottom)
+            CrystalToggle("屏蔽底部",isOn:$player.commentsConfig.blockBottom).accessibilityIdentifier("blockBottom")
         }.onAppear {
             title = player.item.movie.title
             season = player.item.season.map(String.init) ?? ""

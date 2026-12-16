@@ -74,6 +74,97 @@ struct Transport {
         return reply.data
     }
 
+    // Narrow exception to the stateless transport above. A single search owns its
+    // own in-memory site session; no browser, keychain or shared cookie store.
+    final class AnonymousPGC {
+        private let router = Router()
+        private let session: URLSession
+        init(_ transport: Transport) {
+            let c = URLSessionConfiguration.ephemeral
+            c.urlCache = nil
+            c.urlCredentialStorage = nil
+            c.requestCachePolicy = .reloadIgnoringLocalCacheData
+            c.httpShouldSetCookies = true
+            c.httpCookieAcceptPolicy = .onlyFromMainDocumentDomain
+            if c.httpCookieStorage === HTTPCookieStorage.shared { c.httpCookieStorage = nil }
+            c.timeoutIntervalForResource = 12
+            if let protocols = transport.protocols { c.protocolClasses = protocols }
+            session = URLSession(configuration:c,delegate:router,delegateQueue:nil)
+        }
+        func close() { session.invalidateAndCancel() }
+
+        private func request(_ address: String,_ query: [String:String] = [:]) async throws -> Reply {
+            guard var parts = URLComponents(string:address), parts.scheme == "https",
+                  let host = parts.host, ["www.bilibili.com","m.bilibili.com","api.bilibili.com","comment.bilibili.com"].contains(host),
+                  parts.port == nil, parts.query == nil else { throw PrismError.denied }
+            if !query.isEmpty { parts.queryItems = query.map { URLQueryItem(name:$0.key,value:$0.value) } }
+            guard let url = parts.url, Endpoint.valid(url) else { throw PrismError.denied }
+            var req = URLRequest(url:url,timeoutInterval:6)
+            req.mainDocumentURL = url
+            req.setValue("Prism4K/3.1 (iPhone; iOS) URLSession",forHTTPHeaderField:"User-Agent")
+            req.setValue("https://www.bilibili.com/",forHTTPHeaderField:"Referer")
+            let op = Transfer(5_242_880,range:false)
+            let task = session.dataTask(with:req)
+            try Task.checkCancellation()
+            router.register(op,for:task)
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { op.start(task,$0) }
+            } onCancel: { op.cancel() }
+        }
+
+        func visit() async throws {
+            var reply = try await request("https://www.bilibili.com/")
+            // Follow only the official mobile landing page, never a supplied
+            // redirect request or its headers. Stop on any challenge/denial.
+            if [301,302,307,308].contains(reply.code),
+               let target = reply.response.value(forHTTPHeaderField:"Location"),
+               ["https://m.bilibili.com/","https://m.bilibili.com"].contains(target) {
+                reply = try await request("https://m.bilibili.com/")
+            }
+            guard reply.code == 200 else { throw PrismError.denied }
+        }
+        func json(_ address: String,_ query: [String:String]) async throws -> ObjectMap {
+            let reply = try await request(address,query)
+            guard reply.code == 200,
+                  let obj = try JSONSerialization.jsonObject(with:reply.data) as? ObjectMap,
+                  (obj["code"] as? Int ?? 0) == 0 else { throw PrismError.denied }
+            return obj
+        }
+        func xml(_ cid: Int) async throws -> Data {
+            let reply = try await request("https://comment.bilibili.com/\(cid).xml")
+            guard reply.code == 200 else { throw PrismError.denied }
+            return reply.data
+        }
+
+        private final class Router: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+            private let lock = NSLock()
+            private var operations = [Int:Transfer]()
+            func register(_ op: Transfer,for task: URLSessionTask) {
+                lock.lock(); defer { lock.unlock() }
+                operations[task.taskIdentifier] = op
+            }
+            private func get(_ task: URLSessionTask,finish: Bool = false) -> Transfer? {
+                lock.lock(); defer { lock.unlock() }
+                return finish ? operations.removeValue(forKey:task.taskIdentifier):operations[task.taskIdentifier]
+            }
+            func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                            newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+                completionHandler(nil)
+            }
+            func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+                guard let op = get(dataTask) else { completionHandler(.cancel); return }
+                op.urlSession(session,dataTask:dataTask,didReceive:response,completionHandler:completionHandler)
+            }
+            func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+                get(dataTask)?.urlSession(session,dataTask:dataTask,didReceive:data)
+            }
+            func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+                get(task,finish:true)?.urlSession(session,task:task,didCompleteWithError:error)
+            }
+        }
+    }
+
     private final class Transfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         let limit: Int
         let range: Bool

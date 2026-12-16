@@ -61,6 +61,10 @@ struct Detail: View {
                 VStack(alignment:.leading,spacing:20) {
                     Artwork(movie:m,wide:true,aura:true).frame(height:400)
                         .matchedGeometryEffect(id:focus.key,in:portal)
+                        .overlay(alignment:.top) {
+                            LinearGradient(colors:[Ink.black.opacity(0.62),.clear],startPoint:.top,endPoint:.bottom)
+                                .frame(height:104).allowsHitTesting(false)
+                        }
                         .overlay(alignment:.bottom) {
                             LinearGradient(colors:[.clear,Ink.black],startPoint:.top,endPoint:.bottom).frame(height:140)
                         }
@@ -91,9 +95,9 @@ struct Detail: View {
                                     let person = people[i]
                                     VStack {
                                         if let address = person.profile_url {
-                                            Artwork(movie:m,overrideURL:address).frame(width:72,height:72).clipShape(Circle())
+                                            Artwork(movie:m,overrideURL:address,alignTop:true).frame(width:72,height:72).clipShape(Circle())
                                         } else { Image(systemName:"person").iconButton(72) }
-                                        Text(person.name).font(Ink.card).lineLimit(1)
+                                        Text(person.name).font(Ink.card).lineLimit(1).minimumScaleFactor(0.68)
                                         if let role = person.character { Text(role).font(.caption2).foregroundStyle(Ink.secondary).lineLimit(1) }
                                     }.frame(width:88)
                                 }

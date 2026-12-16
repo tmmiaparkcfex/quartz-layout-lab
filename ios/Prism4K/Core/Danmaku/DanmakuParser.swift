@@ -79,6 +79,11 @@ final class CommentXML: NSObject, XMLParserDelegate {
         }
         #endif
         guard bytes.count <= 8*1024*1024, bytes.range(of:Data("<!DOCTYPE".utf8)) == nil else { return [] }
+        // Some public IQ segments contain illegal null references in a name.
+        // Strip only this invalid XML 1.0 sequence, not arbitrary markup.
+        if bytes.range(of:Data("&#0;".utf8)) != nil {
+            bytes = Data(String(decoding:bytes,as:UTF8.self).replacingOccurrences(of:"&#0;",with:"").utf8)
+        }
         let parser = XMLParser(data:bytes), delegate = CommentXML()
         delegate.offset = offset
         parser.shouldResolveExternalEntities = false
@@ -99,7 +104,13 @@ final class CommentXML: NSObject, XMLParserDelegate {
             if let c = Comment(Double(parts[0]),parts[1],Comment.color(parts[3]),buffer,"B站") { output.append(c) }
         } else if ["bulletinfo","comment"].contains(tag) {
             guard fields["status"] == nil || fields["status"] == "1" else { return }
-            let t = Double(fields["showtime"] ?? "").map { ($0 > 1000 ? $0/1000:$0)+offset } ?? Double(fields["time"] ?? "")
+            // The 300s feed uses absolute SECONDS (e.g. 4801 in segment 17).
+            // Also accept a relative timeline or an absolute millisecond clock.
+            let t = Double(fields["showtime"] ?? "").map { value -> Double in
+                if (offset...offset+300).contains(value) { return value }
+                if (0...300).contains(value) { return offset+value }
+                return value > 86400 ? value/1000:value
+            } ?? Double(fields["time"] ?? "")
             let p = fields["position"] ?? ""
             let mode = ["100","1","5"].contains(p) ? "top" : (["200","2","4"].contains(p) ? "bottom":fields["mode"] ?? "")
             let color = Comment.color(fields["color"] ?? "",hex:true)

@@ -4,13 +4,13 @@ import AVKit
 
 enum Panel: String, CaseIterable {
     case comments = "弹幕", subtitles = "字幕", audio = "声场", video = "画质", episodes = "选集"
-    var icon: String {
+    @ViewBuilder var glyph: some View {
         switch self {
-        case .comments: "text.bubble.fill"
-        case .subtitles: "captions.bubble.fill"
-        case .audio: "headphones"
-        case .video: "wand.and.stars"
-        case .episodes: "rectangle.stack.fill"
+        case .comments: Text("弹").font(.system(size:19,weight:.bold))
+        case .subtitles: Text("CC").font(.system(size:16,weight:.heavy,design:.rounded))
+        case .audio: Image(systemName:"headphones")
+        case .video: Image(systemName:"wand.and.stars")
+        case .episodes: Image(systemName:"rectangle.stack.fill")
         }
     }
 }
@@ -136,7 +136,7 @@ struct PlayerScreen: View {
                         if dash { Dashboard(player:player).transition(.opacity) }
                     }.frame(width:dash ? 352:214,height:dash ? 192:34,alignment:.top)
                         .pane(dash ? 28:17,heavy:true).iridescent(dash ? 28:17)
-                }.accessibilityIdentifier("dashboard")
+                }.accessibilityIdentifier("dashboard").accessibilityValue(dash ? "已展开":"已收起")
             }
     }
     private var spec: String {
@@ -159,7 +159,7 @@ struct PlayerScreen: View {
                         Motion.snappyPop.fire()
                         withAnimation(Motion.liquid) { panel = p; fan = false; dash = false }
                         reveal()
-                    } label: { Image(systemName:p.icon).iconButton(44) }
+                    } label: { p.glyph.iconButton(44).contentShape(Circle()) }
                         .accessibilityLabel(p.rawValue).accessibilityIdentifier("petal\(i)")
                         .scaleEffect(fan ? 1:0.22).opacity(fan ? 1:0)
                         .offset(x:fan ? CGFloat(pos.0):0,y:fan ? CGFloat(pos.1):0)
@@ -179,11 +179,12 @@ struct PlayerScreen: View {
             if let panel {
                 let index = Panel.allCases.firstIndex(of:panel) ?? 0
                 let pos = NavigationOrbit.petals[index]
-                let anchor = UnitPoint(x:1-CGFloat(abs(pos.0))/296,y:1-CGFloat(max(0,-pos.1-52))/max(1,height-88))
+                let cardHeight = min(CGFloat(ControlGeometry.height(Double(height))),max(1,height-124))
+                let anchor = UnitPoint(x:1-CGFloat(abs(pos.0))/296,y:1-CGFloat(max(0,-pos.1-52))/cardHeight)
                 ControlPanel(player:player,kind:panel,zoom:$zoom,close:dismiss)
-                    .frame(width:296,height:min(312,max(160,height-86))).pane(28,heavy:true).iridescent(28)
+                    .frame(width:296,height:cardHeight).pane(28,heavy:true).iridescent(28)
                     .transition(.scale(scale:0.12,anchor:anchor).combined(with:.opacity))
-                    .padding(.bottom,62)
+                    .padding(.bottom,54)
             }
         }
     }

@@ -47,6 +47,8 @@ struct FocusCard {
     @Published var online = Set<String>()
     @Published var addingKind: Connection.Kind?
     @Published var adding = false
+    @Published var sourceGuide = false
+    @Published var showService = false
     @Published var binding = false
     @Published var drives = Drives.bound
     @Published var detail: FocusCard?
@@ -133,8 +135,8 @@ struct FocusCard {
         let page = try? await api.home()
         guard generation == id else { return }
         offline = page == nil
-        var shelves = (page?.shelves ?? []).enumerated().map { i,shelf in
-            Shelf(id:shelf.id,title:Self.shelfName(shelf.title,index:i),items:shelf.items)
+        var shelves = (page?.shelves ?? []).map { shelf in
+            Shelf(id:shelf.id,title:ShelfCopy.clean(shelf.title),items:shelf.items)
         }
         home = Home(hero_banners:page?.hero_banners ?? [],shelves:shelves)
         let source = scraper
@@ -147,19 +149,24 @@ struct FocusCard {
             }
         }
         guard generation == id else { return }
-        let order = BuiltInTMDBScraper.collections.map { $0.0 }
+        let order = ShelfCopy.order
         shelves.sort { (order.firstIndex(of:$0.title) ?? 99) < (order.firstIndex(of:$1.title) ?? 99) }
         home.shelves = shelves
         loading = false
         if home.hero_banners.isEmpty { home.hero_banners = Array(shelves.flatMap(\.items).prefix(8)) }
         for m in home.hero_banners.prefix(2) { preheat(m) }
     }
-    static func shelfName(_ title: String,index: Int) -> String {
-        let names = ["正在热映","高分精选","热门剧集","动画","纪录片"]
-        for (i,pattern) in ["院线|新片|热映","高分|杜比","剧集|电视剧","动画|动漫","纪录"].enumerated() {
-            if title.capture(pattern) != nil { return names[i] }
+    func chooseSource(service: Bool) {
+        withAnimation(Motion.stage) {
+            sourceGuide = false
+            preview = nil
+            detail = nil
+            expanded = nil
+            showService = service
+            tab = service ? 3:1
+            addingKind = nil
+            adding = !service
         }
-        return names.indices.contains(index) ? names[index]:"更多影片"
     }
     func refreshLibraries() async {
         for c in connections {
@@ -259,7 +266,7 @@ struct FocusCard {
         }
         if m.localID == nil && offline {
             if let local = wall.first(where:{ $0.tmdb_id == m.tmdb_id && $0.media_type == m.media_type }) { play(local) }
-            else { notice("仅有影片资料，请添加可播放的来源"); tab = 1; detail = nil; adding = true }
+            else { withAnimation(Motion.stage) { sourceGuide = true } }
             return
         }
         if m.localID == nil && m.media_type == "tv" && m.seasons == nil {

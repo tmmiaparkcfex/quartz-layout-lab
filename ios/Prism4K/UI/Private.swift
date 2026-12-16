@@ -69,7 +69,7 @@ struct Garage: View {
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:114),spacing:10)],spacing:20) {
                     ForEach(app.wall) { m in Tile(movie:m,portal:portal,key:"library"+m.id) }
                 }.padding(.horizontal,20)
-            }.padding(.top,20).padding(.bottom,108)
+            }.padding(.top,20).padding(.bottom,144)
         }.refreshable { await app.refreshLibraries() }
     }
 }
@@ -182,11 +182,11 @@ struct Profile: View {
     @AppStorage("subtitle") private var language = "zh,chi,zho"
     @AppStorage("magnet") private var magnet = true
     @State private var endpoint = ""
-    @State private var clientID = ""
     @State private var server = ""
     @State private var magnetStatus = ""
     @State private var check = UUID()
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment:.leading,spacing:20) {
                 VStack(alignment:.leading,spacing:18) {
@@ -214,30 +214,10 @@ struct Profile: View {
                                 }
                             }
                         }
-                        HStack {
-                            TextField("115 AppID · 需官方获批",text:$clientID)
-                                .keyboardType(.numberPad).padding(12).pane(14)
-                            Button("保存") {
-                                Task {
-                                    do {
-                                        let id = clientID.trimmingCharacters(in:.whitespacesAndNewlines)
-                                        let changed = id != Pan115Provider.appID
-                                        try await Pan115Provider.configure(id)
-                                        if changed {
-                                            for c in app.connections where c.pan { app.remove(c.id) }
-                                            app.drives = Drives.bound
-                                        }
-                                        app.notice(id.isEmpty ? "已移除 115 AppID":"AppID 已存入本机钥匙串")
-                                    } catch { app.notice("请核对数字 AppID 与钥匙串权限") }
-                                }
-                            }.padding(10).bubble()
-                        }
-                        Text("更换 AppID 会解绑原账号及本机 115 目录。扫码授权仅支持个人文件，不含分享接收。")
-                            .font(.caption).foregroundStyle(Ink.secondary)
-                        Text(String(format:"已清理 %.1f GB\n账本占用 %.1f MB",Double(app.reclaimed)/1e9,Double(app.occupied)/1e6))
-                            .font(.system(size:16,weight:.medium)).monospacedDigit().lineSpacing(5)
+                        Text(String(format:"已清理 %.1f GB",Double(app.reclaimed)/1e9))
+                            .font(.system(size:16,weight:.medium)).monospacedDigit()
                         CrystalToggle("退播清理本应用临时文件",isOn:$cleanup)
-                        Text("仅限本应用创建并核验归属的临时项，不处理其他文件。").font(.caption).foregroundStyle(Ink.secondary)
+                            .accessibilityHint("只清理本应用创建并核验归属的临时文件")
                     }.padding(16).pane(26).iridescent(26)
                     EngineSettings()
                     VStack(spacing:16) {
@@ -282,6 +262,7 @@ struct Profile: View {
                     }.padding(20).pane()
                     VStack(alignment:.leading,spacing:12) {
                         Text("影片服务").font(Ink.section)
+                        Text("例如 http://192.168.x.x:8000/api/v1").font(.caption).foregroundStyle(Ink.secondary)
                         TextField("HTTPS 或局域网 HTTP · 含 /api/v1",text:$endpoint).padding(12).pane(16)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                         Button("保存并刷新") {
@@ -291,21 +272,33 @@ struct Profile: View {
                             Task { await app.refresh(); app.notice(app.offline ? "暂未连接影片服务":"片库已同步") }
                         }.padding(12).bubble()
                         Text("Prism · 3.1").font(.caption).foregroundStyle(Ink.secondary)
-                    }.padding(20).pane()
+                    }.padding(20).pane().id("service")
                 }.padding(.horizontal,20).font(Ink.card)
                 Rail(shelf:Shelf(id:"watch",title:"我的片单",items:app.catalogue.filter { app.favorites.contains($0.id) }),portal:portal)
-            }.padding(.top,20).padding(.bottom,110)
+            }.padding(.top,20).padding(.bottom,144)
         }.onAppear {
             endpoint = app.api.base
-            clientID = Pan115Provider.appID
             server = UserDefaults.standard.string(forKey:"torrServer") ?? ""
         }.tint(Ink.cyan)
+            .onChange(of:app.showService,initial:true) { _,show in
+                if show {
+                    DispatchQueue.main.async {
+                        proxy.scrollTo("service",anchor:.center)
+                        app.showService = false
+                    }
+                }
+            }
+        }
     }
 }
 
 struct BindCard: View {
     @EnvironmentObject var app: Cinema
     @State private var drive: Drive?
+    @State private var clientID = Pan115Provider.appID
+    @State private var attempt = UUID()
+    @State private var saving = false
+    @FocusState private var editingID: Bool
     @State private var qr: UIImage?
     @State private var appLink: URL?
     @StateObject private var authorization = OfficialAuthorization()
@@ -316,12 +309,17 @@ struct BindCard: View {
         ZStack(alignment:.bottom) {
             Color(rgb:0x040508).opacity(0.30).ignoresSafeArea().onTapGesture { close() }
             ZStack {
-                front.opacity(drive == nil ? 1:0).allowsHitTesting(drive == nil)
-                back.rotation3DEffect(.degrees(180),axis:(x:0,y:1,z:0)).opacity(drive == nil ? 0:1).allowsHitTesting(drive != nil)
-            }.padding(20).frame(maxWidth:.infinity).frame(height:500).pane(32,heavy:true).iridescent(32)
+                front.opacity(drive == nil ? 1:0).allowsHitTesting(drive == nil).accessibilityHidden(drive != nil)
+                if let drive {
+                    ScrollView {
+                        back.padding(.vertical,4).frame(maxWidth:.infinity)
+                    }.scrollIndicators(.visible).scrollDismissesKeyboard(.interactively)
+                        .rotation3DEffect(.degrees(180),axis:(x:0,y:1,z:0)).id(drive)
+                }
+            }.padding(20).frame(maxWidth:.infinity).frame(maxHeight:520).pane(32,heavy:true).iridescent(32)
                 .rotation3DEffect(.degrees(drive == nil ? 0:180),axis:(x:0,y:1,z:0),perspective:0.65)
                 .padding(12).transition(.move(edge:.bottom))
-        }.task(id:drive) { await login() }
+        }.task(id:attempt) { await login() }
             .onDisappear { authorization.close() }
     }
     var front: some View {
@@ -332,22 +330,36 @@ struct BindCard: View {
                 ForEach(drives.indices,id:\.self) { i in
                     Button {
                         Motion.liquidMorph.fire()
-                        withAnimation(Motion.liquid) { drive = drives[i] }
+                        withAnimation(Motion.liquid) { drive = drives[i]; attempt = UUID() }
                     } label: {
                         VStack(spacing:12) {
                             Image(systemName:["cloud.fill","cloud.sun.fill","circle.hexagongrid.fill","square.stack.3d.up.fill"][i]).font(.largeTitle)
                             Text(drives[i].name).font(Ink.card)
                             Tag(["待合作授权","待合作授权","待合作授权","个人文件"][i],[Ink.green,Ink.cyan,Ink.gold,Color(rgb:0xBF5AF2)][i])
                         }.frame(maxWidth:.infinity).frame(height:136).pane(18)
-                    }
+                    }.accessibilityIdentifier("drive"+String(i))
                 }
             }
-            Button("暂不绑定") { close() }.frame(maxWidth:.infinity)
+            Button("暂不绑定") { close() }.frame(maxWidth:.infinity,minHeight:44).accessibilityIdentifier("bindClose")
         }
     }
     var back: some View {
-        VStack(spacing:24) {
-            Text(drive?.name ?? "").font(Ink.section)
+        VStack(spacing:12) {
+            HStack {
+                Text(drive?.name ?? "").font(Ink.section)
+                Spacer()
+                if !success {
+                    Button("返回") {
+                        editingID = false
+                        Motion.liquidMorph.fire()
+                        authorization.close()
+                        withAnimation(Motion.liquid) {
+                            drive = nil; qr = nil; appLink = nil; error = nil; attempt = UUID()
+                        }
+                    }.padding(10).bubble().disabled(saving).accessibilityIdentifier("bindBack")
+                }
+            }
+            if drive == .pan115 && !success { credentials }
             if success {
                 Image(systemName:"checkmark.circle.fill").font(.system(size:88)).foregroundStyle(Ink.green)
                     .padding().shimmer().transition(.scale.combined(with:.opacity))
@@ -365,17 +377,42 @@ struct BindCard: View {
                     Text("官方未提供快捷链接，请扫码。").font(.caption).foregroundStyle(Ink.secondary)
                 }
             } else { ProgressView() }
-            if !success {
-                Button("返回") {
-                    Motion.liquidMorph.fire()
+        }
+    }
+    private var credentials: some View {
+        VStack(alignment:.leading,spacing:8) {
+            HStack {
+                TextField("115 AppID · 需官方获批",text:$clientID).keyboardType(.numberPad)
+                    .focused($editingID).padding(12).pane(14).accessibilityIdentifier("client115")
+                Button("保存") {
+                    editingID = false
+                    let id = clientID.trimmingCharacters(in:.whitespacesAndNewlines)
+                    guard id.isEmpty || Pan115Wire.validApp(id) else {
+                        app.notice("请核对数字 AppID"); return
+                    }
+                    saving = true
                     authorization.close()
-                    withAnimation(Motion.liquid) { drive = nil; qr = nil; appLink = nil; error = nil }
-                }.padding().bubble()
+                    qr = nil; error = nil; appLink = nil; attempt = UUID()
+                    Task {
+                        defer { saving = false; attempt = UUID() }
+                        do {
+                            let changed = id != Pan115Provider.appID
+                            try await Pan115Provider.configure(id)
+                            if changed {
+                                for c in app.connections where c.pan { app.remove(c.id) }
+                                app.drives = Drives.bound
+                            }
+                            app.notice(id.isEmpty ? "已移除 115 AppID":"AppID 已存入本机钥匙串")
+                        } catch { app.notice("请核对数字 AppID 与钥匙串权限") }
+                    }
+                }.disabled(saving).padding(10).bubble()
             }
+            Text("更换 AppID 会解绑原账号并移除本机 115 目录记录。扫码仅支持个人文件，不含分享接收。")
+                .font(.caption).foregroundStyle(Ink.secondary)
         }
     }
     func login() async {
-        guard let drive, let provider = Drives.all.first(where:{ $0.drive == drive }) else { return }
+        guard !saving, let drive, let provider = Drives.all.first(where:{ $0.drive == drive }) else { return }
         for await state in provider.startQRLogin() {
             guard !Task.isCancelled else { return }
             switch state {
