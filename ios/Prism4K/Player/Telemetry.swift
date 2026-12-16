@@ -24,12 +24,12 @@ struct Dashboard: View {
                     .interpolationMethod(.monotone).foregroundStyle(Ink.cyan)
             }.chartXScale(domain:0...59).chartXAxis(.hidden).chartYAxis(.hidden).frame(height:42)
             LineProgress(fraction:f.cache/60)
-            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],alignment:.leading,spacing:6) {
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:3),alignment:.leading,spacing:6) {
                 ForEach(rows.indices,id:\.self) { i in
-                    Text(rows[i]).font(Ink.mono).lineLimit(1).minimumScaleFactor(0.66).foregroundStyle(Ink.secondary)
+                    Text(rows[i]).font(.system(size:10,weight:.medium,design:.monospaced)).lineLimit(1).minimumScaleFactor(0.6).padding(6).frame(maxWidth:.infinity).pane(9)
                 }
             }
-        }.padding(16).frame(maxWidth:.infinity,minHeight:184)
+        }.padding(.horizontal,14).frame(maxWidth:.infinity)
     }
 }
 
@@ -58,14 +58,14 @@ struct Scrubber: View {
                     ZStack(alignment:.leading) {
                         Capsule().fill(.white.opacity(0.12))
                         Capsule().fill(.white.opacity(0.28)).frame(width:min(width,width*max(0,f.position+f.cache)/duration))
-                        Capsule().fill(.white).frame(width:position).shadow(color:Ink.cyan,radius:4)
+                        Capsule().fill(LinearGradient(colors:[Ink.cyan,.white],startPoint:.leading,endPoint:.trailing)).frame(width:position).shadow(color:Ink.cyan,radius:4)
                         ForEach(marks.indices,id:\.self) { i in
                             Rectangle().fill(Ink.cyan).frame(width:2).offset(x:width*marks[i].id/duration)
                         }
                     }.frame(height:player.dragging ? Tokens.thick:Tokens.thin)
                     Circle().fill(.white).frame(width:12,height:12).offset(x:position-6)
                     if player.dragging {
-                        preview.offset(x:min(max(0,position-84),max(0,width-168)),y:-68)
+                        preview.frame(width:min(460,width+120),height:112).offset(x:(width-min(460,width+120))/2,y:-84)
                             .transition(.scale(scale:0.72,anchor:.bottom).combined(with:.opacity))
                     }
                 }.frame(width:width,height:32,alignment:.leading).contentShape(Rectangle())
@@ -94,14 +94,29 @@ struct Scrubber: View {
         }.font(Ink.mono)
     }
     private var preview: some View {
-        ZStack(alignment:.bottom) {
-            if let image = player.thumb {
-                Image(uiImage:image).resizable().scaledToFill().frame(width:168,height:95).clipped()
-            } else { ProgressView().frame(width:168,height:95) }
-            let chapter = marks.last { $0.id <= point }?.name ?? ""
-            Text(clockText(point)+" "+chapter).lineLimit(1).font(Ink.mono).padding(5).bubble().padding(4)
-        }.frame(width:168,height:95).pane(14)
-            .overlay(alignment:.bottom) { Image(systemName:"arrowtriangle.down.fill").font(.caption2).offset(y:10) }
+        VStack(spacing:5) {
+            HStack(spacing:6) {
+                ForEach(-2...2,id:\.self) { i in
+                    let n = abs(i)
+                    ZStack {
+                        if let shot = player.strip[i] {
+                            Image(uiImage:shot).resizable().scaledToFill()
+                        } else { ProgressView().controlSize(.small) }
+                    }.frame(width:[108.0,76,58][n],height:n == 0 ? 58:46).clipped().continuous(10)
+                        .overlay { RoundedRectangle(cornerRadius:10).stroke(n == 0 ? Ink.cyan:Ink.dim,lineWidth:1) }
+                        .opacity(n == 0 ? 1:0.75).offset(y:CGFloat(n*n)*2)
+                        .rotationEffect(.degrees(Double(i)*5))
+                }
+            }
+            HStack(spacing:0) {
+                ForEach(0..<41,id:\.self) { i in
+                    Rectangle().fill(i == 20 ? Ink.gold:Ink.secondary)
+                        .frame(width:i == 20 ? 2:1,height:i%5 == 0 ? 12:6).frame(maxWidth:.infinity)
+                }
+            }.padding(.horizontal,24)
+            Text(clockText(point)+" "+(marks.last { $0.id <= point }?.name ?? "")).lineLimit(1).font(Ink.mono)
+        }.padding(10).frame(maxWidth:.infinity).pane(34,heavy:true).iridescent(34)
+            .allowsHitTesting(false)
     }
 }
 
@@ -127,7 +142,7 @@ struct Countdown: View {
                         Text("即将播放 第 \(ep.number) 集").font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.8)
                         Button("取消") { withAnimation(Motion.pop) { player.nextCancelled = true } }.font(Ink.mono).foregroundStyle(Ink.secondary)
                     }
-                    Button { player.store.playing = next } label: { ring(remaining/25) }
+                    Button { player.store.switchPart(next) } label: { ring(remaining/25) }
                 }.frame(width:228,height:76).pane(24)
                     .overlay { RoundedRectangle(cornerRadius:24,style:.continuous).stroke(Ink.prism,lineWidth:1).allowsHitTesting(false) }
                     .transition(.move(edge:.trailing).combined(with:.scale(scale:0.86))).onAppear { Motion.snappyPop.fire() }

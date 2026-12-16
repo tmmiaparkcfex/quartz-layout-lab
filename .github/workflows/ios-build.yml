@@ -22,6 +22,13 @@ jobs:
           xcodebuild -version | grep 'Xcode 16'
           plutil -lint Info.plist
           python3 -m unittest discover -s scripts -v
+          # Public test media lives only in Debug; no API key is used by UI tests.
+          for image in gEU2QniE6E77NI6lCU6MxlNBvIx 8b8R8l88Qje9dn9OE8PY05Nxl1X ilRyazdMJwN05exqhwK4tMKBYZs rAiYTfKGqDCRIIqo664sY9XZIvQ; do
+            size=w780
+            case "$image" in ilRy*|rAiY*) size=w1280;; esac
+            curl --fail --retry 3 --max-time 30 -sS "https://image.tmdb.org/t/p/$size/$image.jpg" -o "Prism4K/sim-$image.jpg"
+          done
+          curl --fail --retry 3 --max-time 40 -sS 'https://media.w3.org/2010/05/sintel/trailer.mp4' -o Prism4K/sim-clip.mp4
           xcodegen generate
           xcodebuild -resolvePackageDependencies -project Prism4K.xcodeproj -scheme Prism4K
       - name: Compile and run XCTest
@@ -35,6 +42,32 @@ jobs:
           xcodebuild test -project Prism4K.xcodeproj -scheme Prism4K \
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
             -disableAutomaticPackageResolution -resultBundlePath Test.xcresult
+      - name: Check XCUIScreen PNGs
+        run: |
+          set -euo pipefail
+          xcrun xcresulttool export attachments --path Test.xcresult --output-path Attachments
+          python3 scripts/screenshots.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Prism4K-screenshots
+          path: ios/Screenshots/*.png
+          if-no-files-found: error
+      - name: Configure internal TMDB access on trusted main only
+        if: github.repository == 'tmmiaparkcfex/prism-4k' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+        env:
+          PRISM_BUILD_KEY: ${{ secrets.TMDB_API_KEY }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, plistlib, pathlib, re
+          key = os.environ.get("PRISM_BUILD_KEY", "")
+          if not re.fullmatch(r"[0-9a-fA-F]{32}", key):
+              raise SystemExit("Invalid or unavailable TMDB configuration")
+          path = pathlib.Path("Info.plist")
+          info = plistlib.loads(path.read_bytes())
+          info["PrismMovieKey"] = key
+          path.write_bytes(plistlib.dumps(info))
+          PY
       - name: Archive and validate unsigned payload
         run: |
           set -euo pipefail
@@ -48,12 +81,21 @@ jobs:
           test -x "$app/Prism4K" && test -s "$app/Anime4K.glsl"
           lipo "$app/Prism4K" -verify_arch arm64
           test ! -e "$app/embedded.mobileprovision"
+          test -z "$(find "$app" -name 'sim-*' -print -quit)"
+          python3 - <<'PY'
+          from pathlib import Path
+          import plistlib
+          def read(name):
+              return plistlib.loads(Path(name).read_bytes()).get("PrismMovieKey")
+          if read("Info.plist") != read("Payload/Prism4K.app/Info.plist"):
+              raise SystemExit("Release configuration mismatch")
+          PY
           if codesign --verify "$app" 2>/dev/null; then echo "Unexpected app signature"; exit 1; fi
           ditto -c -k --keepParent Payload Prism4K-unsigned.ipa
           unzip -tq Prism4K-unsigned.ipa
           unzip -Z1 Prism4K-unsigned.ipa | grep -x 'Payload/Prism4K.app/Prism4K'
           python3 scripts/verify_ipa.py Prism4K-unsigned.ipa
-          shasum -a 256 Prism4K-unsigned.ipa
+          shasum -a 256 Prism4K-unsigned.ipa | tee Prism4K-unsigned.ipa.sha256
           for image in Prism4K Frameworks/AMSMB2.framework/AMSMB2; do
             uuid=$(xcrun dwarfdump --uuid "$app/$image" | awk '/arm64/ {print $2}')
             test -n "$uuid"
@@ -63,13 +105,18 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Prism4K-unsigned
-          path: ios/Prism4K-unsigned.ipa
+          path: |
+            ios/Prism4K-unsigned.ipa
+            ios/Prism4K-unsigned.ipa.sha256
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: Prism4K-dSYMs
           path: ios/Prism4K.xcarchive/dSYMs
           if-no-files-found: error
+      - name: Clear temporary configuration
+        if: always()
+        run: git restore -- Info.plist
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

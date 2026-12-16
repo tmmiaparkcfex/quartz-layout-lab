@@ -92,9 +92,9 @@ struct Ledger: Codable {
 }
 
 enum Tokens {
-    static let black = 0x06070A, elevated = 0x101218, cyan = 0x5AC8FA, gold = 0xF5C451, green = 0x30D158
-    static let edge = [0.28, 0.08, 0.14]
-    static let highlight = 0.5, auraBlur = 56.0, heroRatio = 0.64, thin = 3.5, thick = 9.0
+    static let black = 0x04060B, elevated = 0x101524, cyan = 0x64D2FF, gold = 0xFFD166, green = 0x30D158
+    static let edge = [0.48,0.18]
+    static let highlight = 0.5, auraBlur = 62.0, heroRatio = 0.74, thin = 4.0, thick = 9.0
     static let springs = [(0.34, 0.74), (0.48, 0.84), (0.40, 0.78), (0.22, 0.88), (0.50, 0.65)]
 }
 

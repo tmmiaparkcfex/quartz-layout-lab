@@ -48,7 +48,59 @@ struct FilmSurface: UIViewRepresentable {
     @Published var nextCancelled = false
     @Published var speed = 1.0
     @Published var skipped = false
-    @Published var thumb: UIImage?
+    @Published var strip = [Int:UIImage]()
+    @Published var commentsConfig = CommentPreferences()
+    @Published var comments = [Comment]()
+    @Published var commentStatus = ""
+    @Published var commentsRevision = UUID()
+    @Published var seekGeneration = 0
+    @Published var light = Ink.cyan
+    private(set) var frameStamp = CACurrentMediaTime()
+    private var commentTask: Task<Void,Never>?
+    private var attachTask: Task<Void,Never>?
+    private var manualSubtitle = false
+    #if DEBUG && targetEnvironment(simulator)
+    var simulatorPlayer: AVPlayer?
+    #endif
+
+    func match(_ custom: MediaKey? = nil) {
+        guard store.mayEnrich(item.movie) || custom != nil else { commentStatus = "未开启自动匹配"; return }
+        let key = custom ?? item.key
+        let engine = store.danmaku
+        commentTask?.cancel()
+        commentStatus = "匹配中…"
+        commentTask = Task {
+            let result = await engine.load(key,refresh:custom != nil)
+            guard !Task.isCancelled, active else { return }
+            comments = result
+            commentsRevision = UUID()
+            let groups = Dictionary(grouping:comments,by:\.source)
+            let names = groups.keys.sorted().map { "\($0) \(groups[$0]?.count ?? 0)" }
+            commentStatus = comments.isEmpty ? "暂无匹配弹幕" : names.joined(separator:" · ")
+        }
+    }
+    func mount(_ input: MediaInput,refresh: Bool = false) {
+        guard store.mayEnrich(item.movie) || refresh else { return }
+        let engine = store.subtitles
+        attachTask?.cancel()
+        if refresh { manualSubtitle = false; cloudStatus = "正在重搜…" }
+        attachTask = Task {
+            let file = await engine.warm(item,input:input,force:refresh)
+            guard active, !Task.isCancelled, !manualSubtitle else { return }
+            guard let file else {
+                if refresh { cloudStatus = "暂无匹配的外部字幕" }
+                return
+            }
+            do {
+                try await decoder.addSubtitle(file)
+                cloudStatus = "已挂载 · "+file.path.pathExtension.uppercased()
+            } catch { if !Task.isCancelled { cloudStatus = "无法挂载该字幕" } }
+        }
+    }
+    func refreshSubtitles() {
+        if let video { mount(video,refresh:true) }
+        else { cloudStatus = "请等影片加载完成" }
+    }
     @Published var cloudRows = [CloudSubtitle]()
     @Published var cloudStatus = ""
     @Published var downloading: String?
@@ -57,7 +109,7 @@ struct FilmSurface: UIViewRepresentable {
     private let decoder = Decoder()
 
     func searchSubtitles() async {
-        guard item.movie.localID == nil else { cloudStatus = "私库不上传片名，请使用本地字幕"; return }
+        guard item.movie.localID == nil, store.backend != nil else { return }
         guard cloudRows.isEmpty else { return }
         cloudStatus = "正在匹配中英字幕…"
         do {
@@ -70,6 +122,8 @@ struct FilmSurface: UIViewRepresentable {
     }
     func selectSubtitle(_ row: CloudSubtitle) {
         guard active, video != nil, frame.loaded, downloading == nil else { return }
+        manualSubtitle = true
+        attachTask?.cancel()
         downloading = row.id
         cloudStatus = "正在加载…"
         subtitleTask = Task {
@@ -107,7 +161,51 @@ struct FilmSurface: UIViewRepresentable {
     private var active = true
     let item: Selection
     let store: Cinema
-    init(_ item: Selection,_ store: Cinema) { self.item = item; self.store = store }
+    init(_ item: Selection,_ store: Cinema) {
+        self.item = item
+        self.store = store
+        #if DEBUG && targetEnvironment(simulator)
+        if let entry = store.library[item.movie.id],case .fixture(let url) = entry.input {
+            simulatorPlayer = AVPlayer(url:url)
+        }
+        #endif
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    // Hosted simulators need not expose a Metal device. Decode the sample on
+    // AVFoundation there, with real presentation timestamps feeding the same HUD.
+    func startSample() {
+        guard let p = simulatorPlayer, session == nil else { return }
+        route = "本地演示"
+        let texts = ["风的声音","这一幕好美","本地演示 · 彩色弹幕","光影之间","留意远处的山","细节真好"]
+        let colors = [0xFFD166,0x64D2FF,0xFF75AB,0x76F7C0,0xDD99FF,0xFFFFFF]
+        comments = (0..<210).compactMap { i in
+            Comment(Double(i)*0.35,i%13 == 0 ? "top":(i%11 == 0 ? "bottom":"scroll"),colors[i%6],texts[i%6],"本地演示")
+        }
+        commentsRevision = UUID()
+        commentStatus = "本地演示"
+        p.seek(to:CMTime(seconds:15,preferredTimescale:600))
+        p.play()
+        session = Task {
+            while active && !Task.isCancelled {
+                if let asset = p.currentItem, asset.status == .readyToPlay, asset.duration.seconds.isFinite, p.currentTime().seconds.isFinite {
+                    let size = asset.presentationSize
+                    frameStamp = CACurrentMediaTime()
+                    frame.position = p.currentTime().seconds
+                    frame.duration = asset.duration.seconds
+                    frame.size = "\(Int(size.width))×\(Int(size.height))"
+                    if let track = asset.tracks.first(where:{ $0.assetTrack?.mediaType == .video })?.assetTrack {
+                        frame.fps = Double(track.nominalFrameRate)
+                        frame.rate = Double(track.estimatedDataRate)/1e6
+                    }
+                    frame.loaded = true
+                    waiting = false
+                }
+                try? await Task.sleep(for:.milliseconds(160))
+            }
+        }
+    }
+    #endif
 
     func start(_ layer: ScreenLayer) {
         guard active, session == nil else { return }
@@ -115,6 +213,7 @@ struct FilmSurface: UIViewRepresentable {
         let audio = AVAudioSession.sharedInstance()
         try? audio.setCategory(.playback,mode:.moviePlayback)
         try? audio.setActive(true)
+        if commentsConfig.enabled { match() }
         session = Task { [weak self] in await self?.run(layer) }
     }
     private func report(_ c: Candidate?,_ event: Report.Event,_ started: Double) {
@@ -150,12 +249,12 @@ struct FilmSurface: UIViewRepresentable {
             do {
                 let input: MediaInput
                 if let local, !branches.isEmpty {
-                    route = store.connections.first(where:{ $0.id == local.source })?.label ?? "私库"
+                    route = local.subscription == nil ? store.connections.first(where:{ $0.id == local.source })?.label ?? "私库" : "TVBox"
                     let branch = branches.removeFirst()
                     input = try await branch.prepare()
                 } else if let candidate {
                     route = candidate.provider == .magnet ? "磁力流式" : candidate.provider.name
-                    if !switching { store.notice("正在拉起\(route)真 4K 原画…",busy:true) }
+                    if !switching { store.notice("正在连接\(route)…",busy:true) }
                     let ticket: DirectStreamTicket
                     if candidate.provider == .magnet {
                         guard UserDefaults.standard.bool(forKey:"magnet") else { continue }
@@ -182,6 +281,8 @@ struct FilmSurface: UIViewRepresentable {
                 await restoreTuning()
                 var gate = StallGate()
                 var firstFrame = false
+                var mounted = false
+                var sample = clock-4
                 var saved = clock
                 var measured = clock - 1
                 let opened = clock
@@ -192,7 +293,7 @@ struct FilmSurface: UIViewRepresentable {
                     if f.end == .eof {
                         completed = true
                         store.save(item,at:position,total:f.duration,ended:true)
-                        if let next = item.next, !nextCancelled { store.playing = next }
+                        if let next = item.next, !nextCancelled { store.playing = nil; store.switchPart(next) }
                         else { store.playing = nil }
                         await finishSource()
                         return
@@ -201,13 +302,19 @@ struct FilmSurface: UIViewRepresentable {
                         if clock-opened > 15 { throw PrismError.empty }
                         try await Task.sleep(for:.milliseconds(120)); continue
                     }
+                    frameStamp = CACurrentMediaTime()
                     frame = f
+                    if !mounted { mounted = true; mount(input) }
+                    if clock-sample >= 3 && tuning.ambilight && !f.seeking && !paused {
+                        sample = clock
+                        if let value = await decoder.ambient() { withAnimation(.easeInOut(duration:1.4)) { light = Color(rgb:value) } }
+                    }
                     adapt(f.fps)
                     if !firstFrame && !f.seeking && !f.buffering && f.position > 0 {
                         waiting = false
                         firstFrame = true
                         report(candidate,.play_ok,began)
-                        if switching { store.notice("已无感切换更高速 4K 线路") }
+                        if switching { store.notice("已切换备用线路") }
                         else if candidate != nil { store.notice(nil) }
                     }
                     if !f.seeking && clock >= seekGuard && firstFrame { position = f.position }
@@ -277,6 +384,7 @@ struct FilmSurface: UIViewRepresentable {
         if tuning.delay != 0 { await decoder.set("sub-delay",String(tuning.delay)) }
     }
     private func finishSource() async {
+        attachTask?.cancel()
         subtitleTask?.cancel()
         subtitleTask = nil
         downloading = nil
@@ -294,6 +402,11 @@ struct FilmSurface: UIViewRepresentable {
     }
     func stop() {
         active = false
+        commentTask?.cancel()
+        attachTask?.cancel()
+        #if DEBUG && targetEnvironment(simulator)
+        simulatorPlayer?.pause()
+        #endif
         refreshLink?.invalidate()
         refreshLink = nil
         session?.cancel()
@@ -321,10 +434,22 @@ struct FilmSurface: UIViewRepresentable {
     func seek(_ t: Double) {
         let target = min(max(t,0),frame.duration)
         frame.position = target
+        seekGeneration += 1
+        frameStamp = CACurrentMediaTime()
         seekGuard = clock+0.65
+        #if DEBUG && targetEnvironment(simulator)
+        if let p = simulatorPlayer { p.seek(to:CMTime(seconds:target,preferredTimescale:600)); return }
+        #endif
         Task { await decoder.seek(target) }
     }
     func set(_ name: String,_ value: String) {
+        #if DEBUG && targetEnvironment(simulator)
+        if let p = simulatorPlayer {
+            if name == "pause" || name == "speed" { p.rate = paused ? 0:Float(speed) }
+            return
+        }
+        #endif
+        if name == "sid" { manualSubtitle = true; attachTask?.cancel() }
         Task { if !(await decoder.set(name,value)) && active { store.notice("当前设备或媒体不支持该设置") } }
     }
     func pause(_ value: Bool) { paused = value; set("pause",value ? "yes":"no") }
@@ -334,17 +459,22 @@ struct FilmSurface: UIViewRepresentable {
     }
     func thumbnail(_ t: Double?) {
         thumbTask?.cancel()
-        guard let t, let video else { thumb = nil; return }
+        strip = [:]
+        guard let t, let video else { return }
         thumbTask = Task {
             do {
                 try await Task.sleep(for:.milliseconds(115))
-                let p = try await Decoder().thumbnail(video,at:t)
+                for index in [0,-1,1,-2,2] {
+                try Task.checkCancellation()
+                let target = min(max(0,t+Double(index)*12),max(0,frame.duration-0.2))
+                guard let p = try? await Decoder().thumbnail(video,at:target) else { continue }
                 try Task.checkCancellation()
                 guard let data = CGDataProvider(data:p.bytes as CFData),
                       let image = CGImage(width:p.w,height:p.h,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:p.stride,
                                           space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.last.rawValue),
                                           provider:data,decode:nil,shouldInterpolate:true,intent:.defaultIntent) else { return }
-                thumb = UIImage(cgImage:image)
+                strip[index] = UIImage(cgImage:image)
+                }
             } catch { }
         }
     }

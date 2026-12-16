@@ -4,7 +4,7 @@ import CryptoKit
 
 struct Connection: Codable, Identifiable {
     enum Kind: String, Codable, CaseIterable {
-        case emby = "Emby", jellyfin = "Jellyfin", plex = "Plex", smb = "SMB / NAS", dav = "WebDAV", local = "本地 / 个人网盘"
+        case emby = "Emby", jellyfin = "Jellyfin", plex = "Plex", smb = "SMB / NAS", dav = "WebDAV", local = "本地 / 个人网盘", tvbox = "订阅源（TVBox）"
         var icon: String {
             switch self {
             case .emby: "play.diamond.fill"
@@ -13,6 +13,7 @@ struct Connection: Codable, Identifiable {
             case .smb: "externaldrive.connected.to.line.below"
             case .dav: "network"
             case .local: "folder.fill"
+            case .tvbox: "dot.radiowaves.left.and.right"
             }
         }
     }
@@ -23,6 +24,9 @@ struct Connection: Codable, Identifiable {
     var secret = ""
     var bookmark: Data?
     var pan = false
+    var require4K: Bool?
+    var enrich: Bool?
+    var sync: Bool?
     var label: String { pan ? "115 网盘" : kind.rawValue }
     var headers: [String:String] {
         switch kind {
@@ -33,6 +37,20 @@ struct Connection: Codable, Identifiable {
         }
     }
     func fetch() async throws -> [LibraryEntry] {
+        if kind == .tvbox {
+            let importer = BuiltInTVBoxImporter(require4K:require4K ?? true)
+            let rows = try await importer.load(address)
+            guard !rows.isEmpty else { throw PrismError.empty }
+            return rows.map { video in
+                let input: LibraryInput
+                if let drive = video.drive { input = .share(drive,video.url) }
+                else if video.url.pathExtension.lowercased() == "m3u8" { input = .hls(video.url) }
+                else { input = .http(DirectStreamTicket(url:video.url,trustedBridge:Endpoint.isLocal(video.url) ? video.url:nil)) }
+                var item = entry(video.url.absoluteString,video.name,input)
+                item.subscription = video
+                return item
+            }
+        }
         if pan {
             let folder = address.isEmpty ? "0" : address
             return try await Pan115Provider().list(folder: folder).compactMap { row in
@@ -85,7 +103,7 @@ struct Connection: Codable, Identifiable {
             }
         case .plex: return try await plex(base)
         case .emby, .jellyfin: return try await emby(base)
-        case .local: throw PrismError.configuration
+        case .local, .tvbox: throw PrismError.configuration
         }
     }
     private func entry(_ key: String,_ title: String,_ input: LibraryInput, poster: URL? = nil) -> LibraryEntry {
@@ -105,7 +123,7 @@ struct Connection: Codable, Identifiable {
         return try JSONDecoder().decode(T.self,from:data)
     }
     private func emby(_ root: URL) async throws -> [LibraryEntry] {
-        struct Row: Decodable { let Id, Name: String }
+        struct Row: Decodable { let Id, Name: String; let SeriesName: String?; let IndexNumber, ParentIndexNumber, ProductionYear: Int? }
         struct Page: Decodable { let Items: [Row]; let TotalRecordCount: Int? }
         var rows = [Row]()
         repeat {
@@ -119,7 +137,9 @@ struct Connection: Codable, Identifiable {
         return rows.map { item in
             var url = root.appendingPathComponent("Videos/\(item.Id)/stream")
             url.append(queryItems:[.init(name:"static",value:"true")])
-            return entry(item.Id,item.Name,.http(DirectStreamTicket(url:url,headers:headers)),
+            let name = item.SeriesName.map { "\($0) S\(item.ParentIndexNumber ?? 1)E\(item.IndexNumber ?? 1)" }
+                ?? item.Name + (item.ProductionYear.map { " (\($0))" } ?? "")
+            return entry(item.Id,name,.http(DirectStreamTicket(url:url,headers:headers)),
                          poster:root.appendingPathComponent("Items/\(item.Id)/Images/Primary"))
         }
     }
@@ -130,7 +150,7 @@ struct Connection: Codable, Identifiable {
             let width, height, bitrate: Int?
             var uhd: Bool { (width ?? 0) >= 3800 || (height ?? 0) >= 2100 }
         }
-        struct Meta: Decodable { let title:String; let thumb:String?; let Media:[Media]? }
+        struct Meta: Decodable { let title:String; let thumb:String?; let Media:[Media]?; let grandparentTitle:String?; let parentIndex,index,year:Int? }
         struct Section: Decodable { let key:String; let type:String }
         struct Container: Decodable { let Directory:[Section]?; let Metadata:[Meta]? }
         struct Response: Decodable { let MediaContainer:Container }
@@ -153,7 +173,9 @@ struct Connection: Codable, Identifiable {
                     return .http(DirectStreamTicket(url:u,headers:headers))
                 }
                 guard let first = inputs.first, let key = versions.first?.Part?.first?.key else { continue }
-                var movie = entry(key,item.title,first,poster:item.thumb.flatMap(checked))
+                let name = item.grandparentTitle.map { "\($0) S\(item.parentIndex ?? 1)E\(item.index ?? 1)" }
+                    ?? item.title + (item.year.map { " (\($0))" } ?? "")
+                var movie = entry(key,name,first,poster:item.thumb.flatMap(checked))
                 movie.backups = Array(inputs.dropFirst())
                 rows.append(movie)
             }
@@ -189,16 +211,28 @@ private final class DAVLinks: NSObject, XMLParserDelegate {
 }
 
 struct LibraryEntry {
-    let movie: Movie
+    var movie: Movie
+    var subscription: TVBoxVideo?
     let source: String
     let input: LibraryInput
     var backups: [LibraryInput] = []
-    let artHeaders: [String:String]
+    var artHeaders: [String:String]
 }
 enum LibraryInput {
     case local(Data,String), http(DirectStreamTicket), smb(SMB2Manager,String), pan(String,String)
+    case share(Drive,URL), hls(URL)
+    #if DEBUG && targetEnvironment(simulator)
+    case fixture(URL)
+    #endif
     func prepare() async throws -> MediaInput {
         switch self {
+        #if DEBUG && targetEnvironment(simulator)
+        case .fixture(let url): return MediaInput(address:url.path)
+        #endif
+        case .share: throw PrismError.unsupported
+        case .hls(let url):
+            guard url.scheme == "https", !Endpoint.isLocal(url) else { throw PrismError.denied }
+            return MediaInput(address:url.absoluteString)
         case .local(let data, let name):
             let lease = try AccessLease(data)
             let url = lease.url.hasDirectoryPath ? lease.url.appendingPathComponent(name) : lease.url

@@ -9,7 +9,7 @@ let package = Package(
         .target(name: "Prism4K", path: "Prism4K",
                 exclude: ["Prism4KApp.swift","Library","UI","CloudDrive/Pan115.swift",
                           "Player/Anime4K.glsl","Player/Decoder.swift","Player/Panels.swift",
-                          "Player/Playback.swift","Player/PlayerScreen.swift","Player/Telemetry.swift"]),
+                          "Player/Playback.swift","Player/PlayerScreen.swift","Player/Telemetry.swift","Player/DanmakuOverlayView.swift"]),
         .testTarget(name: "Prism4KTests", dependencies: ["Prism4K"], path: "Prism4KTests")
     ]
 )

@@ -24,6 +24,7 @@ $env:PATH = "$xc\bin64;$out;$env:PATH"
 $xcLib = "$xc\lib\swift\windows"
 $flags = @('-module-cache-path', "$out\cache", '-use-ld=lld', '-swift-version', '5')
 $files = (Get-ChildItem Prism4K/Core/*.swift,Prism4K/CloudDrive/*.swift -Exclude Pan115.swift).FullName
+$files += (Get-ChildItem Prism4K/Core/*/*.swift).FullName
 $files += (Get-ChildItem Prism4K/Player/Stream.swift,Prism4K/Player/MagnetBridge.swift,Prism4K/Player/Subtitles.swift).FullName
 swiftc @flags -enable-testing -emit-module -emit-module-path "$out\Prism4K.swiftmodule" -module-name Prism4K -emit-library $files -o "$out\Prism4K.dll"
 if ($LASTEXITCODE) { throw 'Swift library build failed' }
@@ -49,7 +50,7 @@ swiftc @flags -I $xcLib -L "$xcLib\x86_64" -I $out -L $out -lPrism4K $tests "$ou
 if ($LASTEXITCODE) { throw 'XCTest build failed' }
 & "$out\XCTestRunner.exe"
 if ($LASTEXITCODE) { throw 'XCTest failed' }
-$all = (Get-ChildItem Prism4K,Prism4KTests -Recurse -Filter *.swift).FullName
+$all = (Get-ChildItem Prism4K,Prism4KTests,Prism4KUITests -Recurse -Filter *.swift).FullName
 swift-frontend -parse $all
 if ($LASTEXITCODE) { throw 'Swift syntax check failed' }
 Write-Host "Parsed $($all.Count) Swift source files."

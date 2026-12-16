@@ -1,0 +1,207 @@
+import XCTest
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+@testable import Prism4K
+
+final class V31Tests: XCTestCase {
+    private let cache = EngineCache(root:FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    private let http = EngineHTTP(transport:mock)
+    override func tearDown() {
+        MockHTTP.reply = { _ in throw PrismError.denied }
+        try? FileManager.default.removeItem(at:cache.root)
+        super.tearDown()
+    }
+    func testOrbitThresholdOrderingAndDepth() {
+        XCTAssertEqual(NavigationOrbit.titles,["首页","片库","搜索","我的"])
+        XCTAssertEqual(NavigationOrbit.stars.count,4)
+        XCTAssertNil(NavigationOrbit.direction(x:16,y:0))
+        XCTAssertNil(NavigationOrbit.direction(x:1,y:50))
+        XCTAssertEqual(NavigationOrbit.direction(x:-17,y:-3),1)
+        XCTAssertEqual(NavigationOrbit.direction(x:9,y:-20),2)
+        XCTAssertEqual(NavigationOrbit.direction(x:42,y:3),3)
+        XCTAssertEqual(NavigationOrbit.depth(-900),1)
+        XCTAssertEqual(NavigationOrbit.depth(-120),0.5)
+        XCTAssertEqual(NavigationOrbit.depth(40),0)
+        let petals = NavigationOrbit.petals
+        XCTAssertEqual(petals.count,5)
+        for i in petals.indices {
+            for j in petals.indices where i != j {
+                XCTAssertGreaterThan(hypot(Double(petals[i].0-petals[j].0),Double(petals[i].1-petals[j].1)),44)
+            }
+        }
+    }
+    func testRestrainedCopyAndCustomControls() throws {
+        #if os(Windows) || os(macOS)
+        let root = URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Prism4K")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at:root,includingPropertiesForKeys:nil))
+        var count = 0
+        for case let path as URL in files where path.pathExtension == "swift" {
+            count += 1
+            let body = try String(contentsOf:path,encoding:.utf8)
+            for phrase in ["爆炸级","盲盒神片","洗白","虫洞跃迁","臻映","天花板","保底真","免费真","上拉弹出"] {
+                XCTAssertFalse(body.contains(phrase),path.lastPathComponent)
+            }
+            XCTAssertNil(body.range(of:#"\b(Toggle|Slider|TabView)\s*\("#,options:.regularExpression))
+        }
+        XCTAssertGreaterThan(count,20)
+        #endif
+    }
+    func testReleaseParsingAndCollisionIsolation() {
+        let release = ReleaseName("The.Expanse.2015.S03E09.2160p.HDR10.Atmos.mkv")
+        XCTAssertEqual(release.media,MediaKey(title:"The Expanse",year:2015,season:3,episode:9))
+        XCTAssertEqual(release.tags,["2160p","HDR10","Atmos"])
+        XCTAssertEqual(ReleaseName("三体 第1季第12集 4K.mp4").media.episode,12)
+        var q = release.media
+        q.episode = 10
+        XCTAssertNotEqual(q.slot,release.media.slot)
+        q = release.media; q.year = 2024
+        XCTAssertNotEqual(q.slot,release.media.slot)
+        q = release.media; q.season = 4
+        XCTAssertNotEqual(q.slot,release.media.slot)
+    }
+    func testTMDBSeasonCreditsAndOfflineCache() async throws {
+        let media = MediaKey(title:"Prism",year:2020,season:2,episode:4)
+        MockHTTP.reply = { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(url.host,"api.themoviedb.org")
+            if url.path == "/3/search/multi" {
+                return Stub(#"{"results":[{"id":6,"media_type":"tv","name":"Prism","first_air_date":"2020-01-01"}]}"#)
+            }
+            if url.path == "/3/tv/6/season/2" { return Stub(#"{"episodes":[{"episode_number":4,"name":"Lights","still_path":"/four.jpg"}]}"#) }
+            XCTAssertEqual(url.path,"/3/tv/6")
+            return Stub(#"{"id":6,"name":"Prism","poster_path":"/poster.jpg","backdrop_path":"/wide.jpg","images":{"logos":[{"iso_639_1":"en","file_path":"/en.png"},{"iso_639_1":"zh","file_path":"/zh.png"}]},"credits":{"cast":[{"name":"A"}]}}"#)
+        }
+        let scraper = BuiltInTMDBScraper(key:"fixture",http:http,cache:cache)
+        let details = try await scraper.scrape(media)
+        XCTAssertTrue(details.logo_url?.hasSuffix("/zh.png") == true)
+        XCTAssertTrue(details.backdrop_url?.contains("/w1280/") == true)
+        XCTAssertEqual(details.cast?.first?.name,"A")
+        XCTAssertEqual(details.seasons?.first?.episodes.first?.number,4)
+        MockHTTP.reply = { _ in XCTFail("cache miss"); throw PrismError.denied }
+        let offline = try await scraper.scrape(media)
+        XCTAssertEqual(offline.id,details.id)
+    }
+    func testTVBoxDataOnlyAndFiltering() throws {
+        let bytes = Data(##"{"sites":[{"type":3,"api":"csp_Unsafe","ext":"https://host.invalid/plugin.jar"}],"vod_list":[{"vod_name":"Prism 4K","vod_pic":"https://host.invalid/wrong.jpg","vod_play_url":"1$https://v.invalid/a.mp4#2$https://pan.quark.cn/s/share1#3$file:///etc/passwd#4$javascript:bad#5$https://host.invalid/a.js"}],"lives":[{"channels":[{"name":"News","urls":["https://v.invalid/news.m3u8"]}]}]}"##.utf8)
+        let rows = try BuiltInTVBoxImporter().extract(bytes)
+        XCTAssertEqual(rows.count,2)
+        XCTAssertEqual(rows.last?.drive,.quark)
+        XCTAssertEqual(try BuiltInTVBoxImporter(require4K:false).extract(bytes).count,3)
+        XCTAssertNil(BuiltInTVBoxImporter.webURL("http://external.invalid/test.json"))
+        XCTAssertNil(BuiltInTVBoxImporter.webURL("https://me:pw@host.invalid/test.json"))
+    }
+    func testTVBoxMobileAndExplicitSync() async throws {
+        var calls = [String]()
+        MockHTTP.reply = { req in
+            let path = try XCTUnwrap(req.url?.path)
+            calls.append(path)
+            switch path {
+            case "/feed": return Stub(#"{"sites":[{"api":"https://site.invalid/api","type":1},{"type":3,"api":"https://site.invalid/script"}]}"#)
+            case "/api": return Stub(#"{"list":[{"vod_name":"Test 2160p","vod_play_url":"https://v.invalid/film.mp4"}]}"#)
+            case "/api/v1/tvbox/import":
+                XCTAssertEqual(req.httpMethod,"POST")
+                XCTAssertFalse(String(decoding:try req.requestBytes(),as:UTF8.self).contains("script"))
+                return Stub("{}")
+            case "/api/v1/tvbox/sources": return Stub(#"{"total":3}"#)
+            default: throw PrismError.denied
+            }
+        }
+        let importer = BuiltInTVBoxImporter(http:http)
+        let rows = try await importer.load("https://site.invalid/feed")
+        XCTAssertEqual(calls,["/feed","/api"])
+        let total = try await importer.sync(rows,api:service)
+        XCTAssertEqual(total,3)
+    }
+    func testRealXMLAndSegmentSchemas() throws {
+        let bili = CommentXML.read(Data(#"<i><d p="12.5,5,25,16711680">A &amp; B</d></i>"#.utf8))
+        XCTAssertEqual(bili.first?.text,"A & B")
+        XCTAssertEqual(bili.first?.colorRGB,0xff0000)
+        XCTAssertEqual(bili.first?.mode,.top)
+        let xml = "<danmu><bulletInfo><showTime>2.5</showTime><content>彩色</content><position>200</position><color>005599</color></bulletInfo></danmu>"
+        let iq = CommentXML.read(Data(xml.utf8),offset:300)
+        XCTAssertEqual(iq.first?.timeSec,302.5)
+        XCTAssertEqual(iq.first?.mode,.bottom)
+        XCTAssertEqual(iq.first?.colorRGB,0x005599)
+        let qq: ObjectMap = ["barrage_list":[["time_offset":"2550","content":"你好","content_style":##"{"position":2,"gradient_colors":["#FF4D6D","#ffffff"]}"##]]]
+        let row = Comment.tencent(qq).first
+        XCTAssertEqual(row?.colorRGB,0xff4d6d)
+        XCTAssertEqual(row?.mode,.top)
+        XCTAssertEqual(row?.timeSec,2.55)
+        XCTAssertTrue(Comment.aggregated(["is_live":false,"comments":[["text":"demo","time_sec":1]]]).isEmpty)
+        XCTAssertTrue(CommentXML.read(Data("<!DOCTYPE i><i/>".utf8)).isEmpty)
+        XCTAssertNil(Comment(.nan,"scroll",0,"x","test"))
+    }
+    func testRejectTrailersUGCAndWrongSeason() {
+        let key = MediaKey(title:"三体",year:2023,season:1,episode:2)
+        for name in ["三体解说","三体预告","三体剪辑","三体第二季","三体Reaction"] {
+            XCTAssertFalse(BuiltInDanmakuEngine.matches(name,key))
+        }
+        XCTAssertTrue(BuiltInDanmakuEngine.matches("<em>三体</em> 第一季",key))
+        XCTAssertFalse(BuiltInDanmakuEngine.matches("三体",key,year:2021))
+        let client = BuiltInDanmakuEngine()
+        let site: ObjectMap = ["enName":"qq","episodeInfoList":[["id":"z1234567890","duration":1200,"title":"第2集"]]]
+        let video: ObjectMap = ["title":"三体","year":2023,"typeName":"电视剧","episodeSites":[site]]
+        func info(_ type: Int) -> ObjectMap {
+            let row: ObjectMap = ["doc":["dataType":type],"videoInfo":video]
+            return ["data":["normalList":["itemList":[row]]]]
+        }
+        XCTAssertNil(client.vid(info(1),key))
+        XCTAssertEqual(client.vid(info(2),key),"z1234567890")
+        let album: ObjectMap = ["channel":"电视剧","title":"三体","videos":[["number":"2","tvId":1234567,"duration":1800]]]
+        XCTAssertEqual(client.iqiyiID(["data":["templates":[["albumInfo":album]]]],key)?.0,"1234567")
+    }
+    func testBackendCacheAndCustomFallback() async throws {
+        let client = BuiltInDanmakuEngine(api:service,custom:"https://custom.invalid",http:http,cache:cache)
+        MockHTTP.reply = { req in
+            switch req.url?.path {
+            case "/api/v1/danmaku/comments": return Stub(#"{"is_live":false,"comments":[{"text":"演示","time_sec":0}]}"#)
+            case "/api/v2/search/episodes": return Stub(#"{"animes":[{"animeTitle":"Prism","episodes":[{"episodeId":23,"episodeNumber":2}]}]}"#)
+            case "/api/v2/comment/23": return Stub(#"{"comments":[{"p":"4.5,4,65535","m":"Hi"}]}"#)
+            default: return Stub("{}")
+            }
+        }
+        let media = MediaKey(title:"Prism",season:1,episode:2)
+        let rows = await client.load(media)
+        XCTAssertEqual(rows.first?.source,"自定义弹幕源")
+        XCTAssertEqual(rows.first?.mode,.bottom)
+        MockHTTP.reply = { _ in XCTFail("unexpected request"); throw PrismError.denied }
+        let offline = await client.load(media)
+        XCTAssertEqual(rows,offline)
+    }
+    func testClockScrubCollisionAndPause() {
+        let rows = [Comment(0,"scroll",0xFFFF00,"one","test")!,Comment(0.05,"scroll",0xFFFFFF,"two","test")!,
+                    Comment(2,"5",0xFFFFFF,"fixed","test")!]
+        var tracks = CommentScheduler()
+        func tick(_ t: Double) {
+            tracks.advance(t,comments:rows,screen:600,lines:1,speed:1,blockTop:false,blockBottom:false,measure:{ _ in 100 })
+        }
+        tick(0); tick(0.05)
+        XCTAssertEqual(tracks.live.count,1)
+        tick(0.05)
+        XCTAssertEqual(tracks.live.first?.x(at:0.05,screen:600),595)
+        tracks.seek(2,in:rows)
+        XCTAssertTrue(tracks.live.isEmpty)
+        tick(2)
+        XCTAssertEqual(tracks.live.first?.comment.mode,.top)
+        tick(10)
+        XCTAssertTrue(tracks.live.isEmpty)
+    }
+    func testSubtitleRankAndWarmMount() async throws {
+        XCTAssertGreaterThan(BuiltInSubtitleEngine.score("中英",ext:"srt"),BuiltInSubtitleEngine.score("简中",ext:"ass"))
+        XCTAssertGreaterThan(BuiltInSubtitleEngine.score("zh",ext:"ass"),BuiltInSubtitleEngine.score("zh",ext:"srt"))
+        let item = Selection(movie:Movie(tmdb_id:1,media_type:"movie",title:"Prism"))
+        let client = BuiltInSubtitleEngine(api:service,http:http,cache:cache)
+        MockHTTP.reply = { req in
+            if req.url?.path.hasSuffix("/search") == true {
+                return Stub(#"{"items":[{"subtitle_id":"s1","title":"Prism","language":"zh","format":"srt","provider":"test","download_url":"/api/v1/subtitles/s1/download","is_bilingual":true}]}"#)
+            }
+            return Stub("1\r\n00:00:00,000 --> 00:00:04,500\r\nPrism",["Content-Type":"text/srt"])
+        }
+        let result = await client.warm(item)
+        let subtitle = try XCTUnwrap(result)
+        try subtitle.select { command in command.first == "sub-add" && command.last == "select" }
+        XCTAssertNotNil(client.cached(item.key))
+    }
+}

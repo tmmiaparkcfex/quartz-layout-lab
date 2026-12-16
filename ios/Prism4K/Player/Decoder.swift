@@ -72,6 +72,11 @@ actor Decoder {
         try h.option("load-scripts","no")
         try? h.option("ytdl","no")
         try h.option("tls-verify","yes")
+        if source.address.hasPrefix("https://") {
+            // Direct HLS only. Never open embedded local files, scripts, or playlist handlers.
+            try h.option("demuxer-lavf-o","protocol_whitelist=[https,tls,tcp,crypto]")
+            try h.option("access-references","no")
+        }
         try h.option("sub-auto","no")
         try h.option("audio-file-auto","no")
         try h.option("osd-level","0")
@@ -176,6 +181,38 @@ actor Decoder {
         }
         tick += 1
         return state
+    }
+
+    // Read back just the current video (no controls or subtitles) at low frequency.
+    // Sample the perimeter while the mpv node owns the pixels.
+    func ambient() -> Int? {
+        guard let h = core, state.loaded else { return nil }
+        var node = mpv_node()
+        guard h.command(["screenshot-raw","video","rgba"],result:&node) else { return nil }
+        defer { mpv_free_node_contents(&node) }
+        guard node.format == MPV_FORMAT_NODE_MAP, let map = node.u.list?.pointee else { return nil }
+        var w = 0, height = 0, row = 0
+        var data: mpv_byte_array?
+        for i in 0..<Int(map.num) {
+            let v = map.values[i]
+            switch String(cString:map.keys[i]!) {
+            case "w": w = Int(v.u.int64)
+            case "h": height = Int(v.u.int64)
+            case "stride": row = Int(v.u.int64)
+            case "data" where v.format == MPV_FORMAT_BYTE_ARRAY: data = v.u.ba?.pointee
+            default: break
+            }
+        }
+        guard let data, let ptr = data.data?.assumingMemoryBound(to:UInt8.self), w > 1, height > 1,
+              row >= 4*w, data.size >= row*height else { return nil }
+        var channels = [0,0,0]
+        for i in 1...20 {
+            for x in [w/10,w*9/10] {
+                let start = (i*height/21)*row+x*4
+                for n in 0...2 { channels[n] += Int(ptr[start+n]) }
+            }
+        }
+        return channels.reduce(0) { ($0 << 8) | min(255,$1/27) }
     }
 
     // Independent, muted keyframe decoder. Never seeks or pauses the main player.

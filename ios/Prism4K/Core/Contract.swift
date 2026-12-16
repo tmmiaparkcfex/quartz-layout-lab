@@ -90,6 +90,8 @@ struct Movie: Codable, Identifiable {
     var magnet_seeders: Int?
     // Local identities are injected only by Library. Never trust them from the API.
     var localID: String? = nil
+    var fileSeason: Int?
+    var fileEpisode: Int?
     enum CodingKeys: String, CodingKey {
         case tmdb_id, media_type, title, original_title, logo_url, backdrop_url, poster_url
         case aura_colors, year, rating, genres, best_spec, overview, seasons, cast, recommendations
@@ -116,6 +118,9 @@ struct Selection: Identifiable {
     var id: String { "\(movie.id):\(season ?? -1):\(episode?.number ?? -1)" }
     var parts: [Selection] {
         (movie.seasons ?? []).flatMap { s in s.episodes.map { Selection(movie: movie, season: s.number, episode: $0) } }
+    }
+    var initialPart: Selection {
+        parts.first { $0.season == movie.fileSeason && $0.episode?.number == movie.fileEpisode } ?? parts.first ?? self
     }
     var next: Selection? {
         let items = parts

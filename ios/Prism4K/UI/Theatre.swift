@@ -1,4 +1,5 @@
 import SwiftUI
+import CoreMotion
 
 struct Theatre: View {
     @EnvironmentObject private var app: Cinema
@@ -6,15 +7,17 @@ struct Theatre: View {
     var body: some View {
         ZStack(alignment:.top) {
             Ink.black.ignoresSafeArea()
+            RadialGradient(colors:[Color(rgb:0x193456),.clear],center:.topLeading,startRadius:0,endRadius:500).ignoresSafeArea()
+            RadialGradient(colors:[Ink.violet.opacity(0.18),.clear],center:.bottomTrailing,startRadius:0,endRadius:380).ignoresSafeArea()
             ZStack {
                 ZStack(alignment:.bottom) {
                     switch app.tab {
                     case 1: Garage(portal:portal)
-                    case 2: Profile(portal:portal)
+                    case 2: Finder(portal:portal)
+                    case 3: Profile(portal:portal)
                     default: HomeScreen(portal:portal)
                     }
-                    if app.search { Finder(portal:portal) }
-                    if app.expanded == nil && app.detail == nil && !app.search { Dock(portal:portal).padding(.bottom,10) }
+                    if app.expanded == nil && app.detail == nil { GravityCore().padding(.bottom,8) }
                 }
                 if let shelf = app.expanded { AllMovies(shelf:shelf,portal:portal).transition(.move(edge:.trailing)) }
                 if let focus = app.detail { Detail(focus:focus,portal:portal).id(focus.key).transition(.opacity) }
@@ -26,7 +29,7 @@ struct Theatre: View {
             if app.binding { BindCard() }
             if let selection = app.playing {
                 PlayerScreen(item:selection,store:app).id(selection.id)
-                    .transition(.opacity).background(Ink.black.ignoresSafeArea())
+                    .transition(.scale(scale:0.88).combined(with:.opacity)).background(Ink.black.ignoresSafeArea())
             }
             DynamicPill().zIndex(9)
         }.frame(maxWidth:.infinity,maxHeight:.infinity).statusBarHidden(app.playing != nil)
@@ -34,42 +37,69 @@ struct Theatre: View {
     }
 }
 
-private struct Dock: View {
-    @EnvironmentObject private var app: Cinema
-    var portal: Namespace.ID
-    @Namespace private var mercury
-    @State private var bounce: Int?
-    let icons = ["play.rectangle.fill","square.grid.2x2.fill","person.fill"]
-    let labels = ["臻映","片库","我的"]
+private struct GravityCore: View {
+    @EnvironmentObject var app: Cinema
+    @State private var open = false
+    @State private var chosen: Int?
+    @State private var moved = false
+    @State private var pulse = false
+    private let icons = ["house.fill","square.grid.2x2.fill","magnifyingglass","person.fill"]
+    private let spring = Animation.spring(response:0.42,dampingFraction:0.72)
+    func go(_ i: Int?) {
+        withAnimation(spring) {
+            open = false
+            chosen = nil
+            if let i { app.tab = i }
+        }
+        Motion.magneticTick.fire()
+    }
     var body: some View {
-        HStack(spacing:12) {
-            HStack(spacing:0) {
-                ForEach(0..<3,id:\.self) { i in
-                    Button {
-                        Motion.snappyPop.fire()
-                        withAnimation(Motion.pop) { app.tab = i; bounce = i; app.sunk = false }
-                        Task { try? await Task.sleep(for:.milliseconds(150)); withAnimation(Motion.pop) { bounce = nil } }
-                    } label: {
-                        VStack(spacing:3) {
-                            Image(systemName:icons[i]).font(.system(size:19)).scaleEffect(bounce == i ? 1.15:1)
-                            Text(labels[i]).font(Ink.badge)
-                        }.frame(maxWidth:.infinity).frame(height:50)
-                            .foregroundStyle(app.tab == i ? Ink.primary:Ink.secondary)
-                            .background {
-                                if app.tab == i { Capsule().fill(.white.opacity(0.14)).matchedGeometryEffect(id:"tab",in:mercury) }
-                            }.contentShape(Capsule())
-                    }
+        ZStack(alignment:.bottom) {
+            if open {
+                Rectangle().fill(.ultraThinMaterial).ignoresSafeArea().onTapGesture { go(nil) }
+                    .transition(.opacity)
+            }
+            ZStack {
+                Circle().trim(from:0.5,to:1).stroke(Ink.rim,lineWidth:1.2)
+                    .frame(width:252,height:252).shadow(color:Ink.cyan,radius:6)
+                    .scaleEffect(open ? 1:0.18).opacity(open ? 1:0).allowsHitTesting(false)
+                ForEach(0..<4,id:\.self) { i in
+                    let p = NavigationOrbit.stars[i]
+                    Button { go(i) } label: {
+                        Image(systemName:icons[i]).font(.system(size:20)).iconButton(52)
+                            .foregroundStyle(chosen == i ? Ink.cyan:Ink.primary)
+                            .overlay(alignment:.bottom) {
+                                Text(NavigationOrbit.titles[i]).font(.caption2.bold()).shadow(radius:4).offset(y:18)
+                            }
+                    }.shadow(color:Ink.cyan.opacity(chosen == i ? 0.95:0.2),radius:12)
+                        .scaleEffect(open ? (chosen == i ? 1.13:1):0.2)
+                        .opacity(open ? 1:0)
+                        .offset(x:open ? CGFloat(p.0):0,y:open ? CGFloat(p.1):0)
+                        .animation(spring.delay(open ? Double(i)*0.04:0),value:open)
+                        .accessibilityLabel(NavigationOrbit.titles[i]).accessibilityIdentifier("star\(i)")
+                        .allowsHitTesting(open).accessibilityHidden(!open)
                 }
-            }.padding(5).frame(width:228,height:60).bubble()
-            Button {
-                Motion.liquidMorph.fire()
-                withAnimation(Motion.liquid) { app.search = true }
-            } label: {
-                Image(systemName:"magnifyingglass").font(.system(size:23,weight:.medium))
-                    .frame(width:60,height:60).bubble().matchedGeometryEffect(id:"search",in:portal)
-            }.accessibilityLabel("聚合搜索")
-        }.shadow(color:.black.opacity(0.45),radius:24,y:12)
-            .scaleEffect(app.sunk ? 0.95:1).offset(y:app.sunk ? 6:0).opacity(app.sunk ? 0.85:1)
+                Image(systemName:icons[app.tab]).font(.system(size:21,weight:.medium))
+                    .frame(width:58,height:58).bubble().iridescent()
+                    .shadow(color:Ink.cyan.opacity(pulse ? 0.46:0.25),radius:pulse ? 19:9)
+                    .rotationEffect(.degrees(open ? 45:0)).contentShape(Circle())
+                    .gesture(DragGesture(minimumDistance:0,coordinateSpace:.global).onChanged { drag in
+                        let d = drag.translation
+                        if hypot(d.width,d.height) > 16 {
+                            moved = true
+                            withAnimation(spring) { open = true }
+                        }
+                        let next = NavigationOrbit.direction(x:d.width,y:d.height)
+                        if next != chosen { Motion.magneticTick.fire(); chosen = next }
+                    }.onEnded { _ in
+                        if moved { go(chosen) } else { withAnimation(spring) { open.toggle() } }
+                        moved = false
+                    })
+                    .accessibilityElement().accessibilityLabel("导航").accessibilityIdentifier("orbit")
+                    .accessibilityAddTraits(.isButton).accessibilityAction { withAnimation(spring) { open.toggle() } }
+                    .onAppear { withAnimation(.easeInOut(duration:2.4).repeatForever()) { pulse = true } }
+            }.frame(width:58,height:58)
+        }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.bottom)
     }
 }
 
@@ -89,15 +119,15 @@ struct Tile: View {
     let key: String
     var body: some View {
         VStack(alignment:.leading,spacing:6) {
-            Artwork(movie:movie).frame(width:116,height:174).continuous(16)
+            Artwork(movie:movie).frame(width:114,height:168).continuous(20)
                 .posterSource(key,portal,hidden:app.preview?.key == key || app.detail?.key == key)
                 .overlay(alignment:.bottomTrailing) {
-                    if movie.localID != nil { Tag("私库",Ink.green).padding(7) }
+                    if movie.localID != nil { Tag(app.isSubscription(movie) ? "TVBox":"私库",Ink.green).padding(7) }
                     else if let s = movie.best_spec, s.verified {
                         Tag((s.hdr?.contains("Dolby") == true || s.hdr?.contains("DV") == true) ? "4K DV":"4K").padding(7)
                     }
                 }
-            Text(movie.title).font(Ink.card).lineLimit(1).frame(width:116,height:18,alignment:.leading)
+            Text(movie.title).font(Ink.card).lineLimit(1).frame(width:114,height:18,alignment:.leading)
         }.contentShape(Rectangle())
             .gesture(LongPressGesture(minimumDuration:0.28).exclusively(before:TapGesture()).onEnded { result in
                 switch result {
@@ -105,7 +135,7 @@ struct Tile: View {
                 case .second: app.show(movie,key)
                 }
             })
-            .accessibilityElement(children:.combine).accessibilityAddTraits(.isButton)
+            .accessibilityElement(children:.combine).accessibilityAddTraits(.isButton).accessibilityIdentifier(key)
             .accessibilityAction { app.show(movie,key) }
     }
 }
@@ -150,96 +180,174 @@ private struct AllMovies: View {
         }.background(Ink.black.ignoresSafeArea())
     }
 }
+private final class Tilt: ObservableObject {
+    private let motion = CMMotionManager()
+    @Published var vector = CGSize.zero
+    func start() {
+        guard motion.isDeviceMotionAvailable else { return }
+        motion.deviceMotionUpdateInterval = 1/30
+        var pitch: Double?
+        motion.startDeviceMotionUpdates(to:.main) { [weak self] sample,_ in
+            guard let a = sample?.attitude else { return }
+            if pitch == nil { pitch = a.pitch }
+            self?.vector = CGSize(width:max(-1,min(1,a.roll*2)),height:max(-1,min(1,(a.pitch-(pitch ?? 0))*2)))
+        }
+    }
+    func stop() { motion.stopDeviceMotionUpdates() }
+}
 private struct HomeScreen: View {
     @EnvironmentObject var app: Cinema
     let portal: Namespace.ID
     @State private var page = 0
-    private var heroes: [Movie] { app.home.hero_banners.isEmpty ? Array(app.home.shelves.flatMap(\.items).prefix(5)) : app.home.hero_banners }
+    @State private var spin = 0.0
+    @State private var rich: Movie?
+    @State private var drift = false
+    @State private var depth = 0.0
+    private var heroes: [Movie] {
+        var seen = Set<String>()
+        return (app.home.hero_banners + app.wall + app.home.shelves.flatMap(\.items)).filter { seen.insert($0.id).inserted }
+    }
+    private func random() {
+        let movies = heroes
+        let pool = movies.indices.filter { $0 != page }
+        let top = pool.filter { (movies[$0].rating ?? 0) >= 7.5 }
+        guard let i = top.randomElement() ?? pool.randomElement() else { app.notice("暂无其他影片"); return }
+        Motion.snappyPop.fire()
+        withAnimation(.easeInOut(duration:0.52)) { spin += 360 }
+        Task { try? await Task.sleep(for:.milliseconds(180)); page = i }
+    }
     var body: some View {
         GeometryReader { geo in
-            let height = (geo.size.height+geo.safeAreaInsets.top+geo.safeAreaInsets.bottom)*Tokens.heroRatio
-            ScrollView {
-                LazyVStack(spacing:24) {
-                    if heroes.isEmpty { empty.frame(height:height) }
-                    else {
-                        TabView(selection:$page) {
-                            ForEach(heroes.indices,id:\.self) { i in
-                                Hero(movie:heroes[i],index:i,count:heroes.count,portal:portal).tag(i)
-                            }
-                        }.tabViewStyle(.page(indexDisplayMode:.never)).frame(height:height)
-                    }
-                    ContinueRail(portal:portal)
-                    ForEach(app.home.shelves) { shelf in Rail(shelf:shelf,portal:portal) }
-                }.padding(.bottom,108)
-            }.scrollIndicators(.hidden).ignoresSafeArea(edges:.top)
-                .simultaneousGesture(DragGesture(minimumDistance:14).onChanged { v in
-                    if abs(v.translation.height) > abs(v.translation.width) { app.scroll(v.velocity.height < -150) }
-                })
-        }.task(id:heroes.map(\.id)) {
-            page = 0
-            while !Task.isCancelled && heroes.count > 1 {
-                try? await Task.sleep(for:.seconds(7))
-                guard !Task.isCancelled else { return }
-                if app.detail == nil && app.preview == nil && app.playing == nil && !app.search {
-                    withAnimation(Motion.stage) { page = (page+1)%max(heroes.count,1) }
+            let films = heroes
+            let current = films.indices.contains(page) ? films[page]:films.first
+            ZStack {
+                if let current {
+                    Artwork(movie:current,wide:true).id(current.id)
+                        .scaleEffect(drift ? 1.4:1.18).offset(x:drift ? 16:-16)
+                        .saturation(1.6).blur(radius:62).opacity(0.55).ignoresSafeArea()
+                        .animation(.easeInOut(duration:0.7),value:current.id).allowsHitTesting(false)
                 }
-            }
+                ScrollView {
+                    VStack(spacing:24) {
+                        VStack(spacing:14) {
+                            HStack {
+                                Text("Prism").font(.system(size:23,weight:.heavy,design:.rounded)).tracking(1.2)
+                                    .foregroundStyle(LinearGradient(colors:[.white,Ink.cyan,Color(rgb:0xD896FF)],startPoint:.leading,endPoint:.trailing))
+                                Spacer()
+                                Button(action:random) { Image(systemName:"die.face.5").iconButton(34) }.accessibilityLabel("随机一部")
+                            }.padding(.horizontal,22)
+                            if let current {
+                                let m = rich?.id == current.id ? (rich ?? current):current
+                                Hero(films:films,movie:m,page:$page,spin:spin,width:geo.size.width)
+                                HStack(spacing:10) {
+                                    Button { app.play(m) } label: { Label(playText(m),systemImage:"play.fill").cta() }
+                                        .accessibilityIdentifier("play")
+                                    Button { app.show(m,"hero"+m.id) } label: { Image(systemName:"info").iconButton(48) }
+                                        .accessibilityIdentifier("details").accessibilityLabel("详情")
+                                }.padding(.horizontal,24)
+                            } else { empty.frame(height:390) }
+                        }.background {
+                            GeometryReader { probe in
+                                let y = probe.frame(in:.named("feed")).minY
+                                Color.clear.onChange(of:y) { _,v in depth = NavigationOrbit.depth(v) }
+                            }
+                        }.scaleEffect(1-depth*0.10,anchor:.bottom).blur(radius:depth*4)
+                        ContinueRail(portal:portal)
+                        if !app.wall.isEmpty { Rail(shelf:Shelf(id:"personal",title:"我的片库",items:app.wall),portal:portal) }
+                        ForEach(app.home.shelves) { shelf in Rail(shelf:shelf,portal:portal) }
+                    }.padding(.top,8).padding(.bottom,114)
+                }.coordinateSpace(name:"feed").scrollIndicators(.hidden)
+                    .refreshable { await app.refresh() }
+            }.task(id:current?.id) {
+                rich = nil
+                guard let current, current.localID == nil, current.logo_url == nil else { return }
+                let result = try? await app.scraper.detail(current)
+                if !Task.isCancelled, var result {
+                    result.best_spec = current.best_spec
+                    result.has_magnet = current.has_magnet
+                    result.has_magnet_fallback = current.has_magnet_fallback
+                    result.magnet_seeders = current.magnet_seeders
+                    rich = result
+                }
+            }.onAppear { withAnimation(.easeInOut(duration:8).repeatForever()) { drift = true } }
         }
+    }
+    func playText(_ movie: Movie) -> String {
+        guard let item = app.resume(movie),let record = app.history[item.id] else { return "播放" }
+        return "继续播放 · "+clockText(record.time)
     }
     private var empty: some View {
-        ZStack {
-            RadialGradient(colors:[Ink.cyan.opacity(0.20),Ink.black],center:.center,startRadius:0,endRadius:240)
-            VStack(spacing:16) {
-                Image(systemName:"triangle").font(.system(size:80,weight:.ultraLight)).foregroundStyle(Ink.prism)
-                Text("PRISM  4K").tracking(6).font(Ink.section)
-                if app.loading { ProgressView() }
-                else {
-                    Text(app.offline ? "未连接影片服务 · 可在「我的」中配置" : "暂无通过验片的内容").font(Ink.card).foregroundStyle(Ink.secondary)
-                    Button("打开私人片库") { app.tab = 1 }.padding().bubble()
-                    Button("重新载入") { Task { await app.refresh() } }.font(Ink.card).foregroundStyle(Ink.cyan)
-                }
+        VStack(spacing:18) {
+            Image(systemName:"triangle").font(.system(size:84,weight:.ultraLight)).foregroundStyle(Ink.prism)
+            if app.loading { ProgressView() }
+            else {
+                Text("从你的片库开始").font(Ink.section)
+                Button("添加来源") { app.adding = true }.padding().bubble()
+                Button("重新载入") { Task { await app.refresh() } }.font(Ink.card).foregroundStyle(Ink.cyan)
             }
         }
     }
 }
+
 private struct Hero: View {
     @EnvironmentObject var app: Cinema
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    let films: [Movie]
     let movie: Movie
-    let index: Int
-    let count: Int
-    let portal: Namespace.ID
-    var key: String { "hero"+movie.id }
+    @Binding var page: Int
+    let spin: Double
+    let width: CGFloat
+    @StateObject private var tilt = Tilt()
+    @GestureState private var delta = CGSize.zero
+    private var x: CGFloat { min(1,max(-1,tilt.vector.width + delta.width/125)) }
+    private var y: CGFloat { min(1,max(-1,tilt.vector.height + delta.height/180)) }
+    private var height: CGFloat { min(400,max(375,width*1.02)) }
+    func step(_ d: Int) { withAnimation(Motion.stage) { page = (page+films.count+d)%films.count } }
     var body: some View {
-        ZStack(alignment:.bottom) {
-            Artwork(movie:movie,wide:true,aura:true)
-                .visualEffect { content, geo in content.offset(y:max(-80,-geo.frame(in:.global).minY*0.22)) }
-                .posterSource(key,portal,hidden:app.preview?.key == key || app.detail?.key == key)
-                .onTapGesture { app.show(movie,key) }
-                .onLongPressGesture(minimumDuration:0.28) { app.show(movie,key,hold:true) }
-            LinearGradient(colors:[.clear,Ink.black.opacity(0.62),Ink.black],startPoint:.top,endPoint:.bottom).frame(height:140).allowsHitTesting(false)
-            VStack(spacing:12) {
-                if let logo = movie.logo_url, let url = URL(string:logo), url.scheme == "https" || URL(string:app.api.base)?.sameOrigin(url) == true {
-                    AsyncImage(url:url) { phase in
-                        if let image = phase.image { image.resizable().scaledToFit() } else { title }
-                    }.frame(height:64)
-                } else { title }
-                Specs(movie:movie)
-                Text(movie.subtitle).font(Ink.card).foregroundStyle(Ink.secondary)
-                HStack(spacing:12) {
-                    Button { app.play(movie) } label: { Label("立即 4K 臻映",systemImage:"play.fill").cta() }
-                    Button { app.favorite(movie) } label: {
-                        Label("追看",systemImage:app.favorites.contains(movie.id) ? "checkmark":"plus")
-                            .font(Ink.card).padding(.horizontal,20).frame(height:50).bubble()
-                    }
+        ZStack {
+            if films.count > 1 {
+                ForEach([-1,1],id:\.self) { d in
+                    let neighbor = films[(page+films.count+d)%films.count]
+                    Artwork(movie:neighbor).frame(width:width*0.48,height:height*0.80)
+                        .continuous(26).rotation3DEffect(.degrees(Double(d)*(-26)),axis:(x:0,y:1,z:0))
+                        .blur(radius:1.35).opacity(0.58).offset(x:CGFloat(d)*width*0.64+delta.width*0.12)
+                        .onTapGesture { step(d) }
                 }
-                HStack(spacing:6) { ForEach(0..<count,id:\.self) { i in
-                    Capsule().fill(i == index ? Ink.primary:Ink.dim).frame(width:i == index ? 16:4,height:4)
-                } }.padding(.top,4)
-            }.padding(.horizontal,20).padding(.bottom,8).shadow(radius:12)
-        }
+            }
+            card.rotation3DEffect(.degrees(Double(x)*10+spin),axis:(x:0,y:1,z:0),perspective:0.52)
+                .rotation3DEffect(.degrees(Double(y)*(-7)),axis:(x:1,y:0,z:0),perspective:0.5)
+                .offset(x:delta.width*0.25)
+                .onTapGesture { app.show(movie,"hero"+movie.id) }
+                .onLongPressGesture(minimumDuration:0.32) { app.show(movie,"hero"+movie.id,hold:true) }
+        }.frame(width:width,height:height).contentShape(Rectangle())
+            .simultaneousGesture(DragGesture(minimumDistance:8).updating($delta) { v,s,_ in
+                if abs(v.translation.width) > abs(v.translation.height) { s = v.translation }
+            }.onEnded { v in
+                let d = v.translation
+                if abs(d.width) > 40 && abs(d.width) > abs(d.height) { step(d.width < 0 ? 1:-1) }
+            })
+            .onAppear { if !reduce { tilt.start() } }.onDisappear { tilt.stop() }
     }
-    var title: some View { Text(movie.title).font(Ink.hero).tracking(-0.6).frame(minHeight:34).onTapGesture { app.show(movie,key) } }
+    private var card: some View {
+        ZStack(alignment:.bottomLeading) {
+            Artwork(movie:movie,wide:true).scaleEffect(1.12).offset(x:-x*14,y:-y*12)
+            Artwork(movie:movie).scaleEffect(1.07).offset(x:x*8,y:y*7)
+                .mask(LinearGradient(colors:[.white,.white,.white.opacity(0.75)],startPoint:.top,endPoint:.bottom))
+            LinearGradient(colors:[.clear,Ink.black.opacity(0.8)],startPoint:.center,endPoint:.bottom)
+            VStack(alignment:.leading,spacing:8) {
+                Specs(movie:movie)
+                TitleLogo(movie:movie)
+                if !movie.subtitle.isEmpty { Text(movie.subtitle).lineLimit(1).font(.caption.bold()).foregroundStyle(.white.opacity(0.82)) }
+            }.padding(20).offset(x:x*14,y:y*10)
+            LinearGradient(colors:[.clear,.white.opacity(0.23),.clear],startPoint:.topLeading,endPoint:.bottomTrailing)
+                .frame(width:width*0.38).skewForLight().offset(x:width*0.12+x*120,y:y*55).blendMode(.overlay)
+        }.frame(width:width*Tokens.heroRatio,height:height).continuous(34).shadow(color:.black.opacity(0.42),radius:20,y:14)
+    }
 }
+private extension View {
+    func skewForLight() -> some View { rotationEffect(.degrees(22)).scaleEffect(y:1.5) }
+}
+
 struct LineProgress: View {
     let fraction: Double
     var body: some View {
@@ -262,12 +370,12 @@ private struct ContinueRail: View {
         let remaining = (latest?.total ?? 0) - (latest?.time ?? 0)
         let minutes = Int(max(0, remaining) / 60)
         return Button { app.play(movie) } label: {
-            Artwork(movie:movie,wide:true).frame(width:240,height:135)
+            Artwork(movie:movie,wide:true).frame(width:220,height:124)
                 .overlay(alignment:.bottom) {
                     VStack(spacing:8) {
                         Text("\(movie.title) · 剩余 \(minutes) 分钟").font(Ink.card).lineLimit(1)
                         LineProgress(fraction:latest?.fraction ?? 0)
-                    }.padding(10).background(.black.opacity(0.48))
+                    }.padding(10).background(LinearGradient(colors:[.clear,Ink.black.opacity(0.8)],startPoint:.top,endPoint:.bottom))
                 }.continuous(18)
         }
     }
@@ -294,36 +402,71 @@ private struct Finder: View {
     let portal: Namespace.ID
     @State var query = ""
     @State var remote = [Movie]()
-    @FocusState private var editing: Bool
+    @State private var loading = false
+    private var local: [Movie] { app.wall.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) } }
+    private var online: [Movie] { query.isEmpty ? app.catalogue.filter { $0.localID == nil }:remote }
     var body: some View {
-        VStack(spacing:24) {
+        VStack(alignment:.leading,spacing:16) {
+            Text("搜索").font(Ink.hero)
             HStack {
-                Image(systemName:"magnifyingglass")
-                TextField("搜索私库与免费 4K",text:$query).focused($editing)
-                Button { withAnimation(Motion.liquid) { app.search = false } } label: { Image(systemName:"xmark.circle.fill") }
-            }.padding(.horizontal,20).frame(height:52).bubble().matchedGeometryEffect(id:"search",in:portal).padding(.horizontal,20)
-            ScrollView {
-                VStack(spacing:24) {
-                    let privateHits = app.wall.filter { $0.title.localizedCaseInsensitiveContains(query) }
-                    Rail(shelf:Shelf(id:"mine",title:"私库",items:privateHits),portal:portal)
-                    Rail(shelf:Shelf(id:"free",title:"免费 4K",items:remote),portal:portal)
-                    if !query.isEmpty && privateHits.isEmpty && remote.isEmpty {
-                        Text("暂未找到匹配影片").font(Ink.card).foregroundStyle(Ink.secondary)
+                Image(systemName:"magnifyingglass").foregroundStyle(Ink.cyan)
+                TextField("搜索影片、剧集和订阅源",text:$query).autocorrectionDisabled()
+                if loading { ProgressView() }
+                if !query.isEmpty { Button { query = "" } label: { Image(systemName:"xmark.circle.fill") } }
+            }.padding(.horizontal,18).frame(height:50).bubble().iridescent()
+            ScrollView(.horizontal) {
+                HStack {
+                    ForEach(Array(app.catalogue.prefix(8))) { m in
+                        Button(m.title) { query = m.title }.font(.caption.bold()).padding(10).bubble()
                     }
                 }
-            }
-        }.padding(.top,8).background(Ink.black.ignoresSafeArea())
-            .onAppear { editing = true }
+            }.scrollIndicators(.hidden)
+            ScrollView {
+                LazyVStack(alignment:.leading,spacing:12) {
+                    results("本地 / 私库",local.filter { !app.isSubscription($0) })
+                    results("订阅源",local.filter { app.isSubscription($0) })
+                    results("在线片库",online)
+                    if local.isEmpty && online.isEmpty && !loading { Text("暂无匹配影片").foregroundStyle(Ink.secondary) }
+                }.padding(.bottom,112)
+            }.scrollDismissesKeyboard(.interactively)
+        }.padding(.horizontal,18).padding(.top,18)
             .task(id:query) {
                 remote = []
+                loading = false
                 let q = query.trimmingCharacters(in:.whitespacesAndNewlines)
                 guard !q.isEmpty else { return }
-                do {
-                    try await Task.sleep(for:.milliseconds(240))
-                    let hits = try await app.api.search(q)
-                    try Task.checkCancellation()
-                    remote = hits
-                } catch { }
+                loading = true
+                try? await Task.sleep(for:.milliseconds(260))
+                if Task.isCancelled { return }
+                var hits = (try? await app.backend?.search(q)) ?? []
+                if hits.isEmpty { hits = (try? await app.scraper.search(q)) ?? [] }
+                guard !Task.isCancelled else { return }
+                remote = hits
+                loading = false
             }
+    }
+    @ViewBuilder private func results(_ name: String,_ rows: [Movie]) -> some View {
+        if !rows.isEmpty {
+            Text(name).font(Ink.section)
+            ForEach(rows) { m in
+                Button { app.show(m,"result"+m.id) } label: {
+                    HStack(spacing:14) {
+                        Artwork(movie:m).frame(width:54,height:76).continuous(12)
+                        VStack(alignment:.leading,spacing:6) {
+                            Tag(source(m))
+                            Text(m.title).font(Ink.card).lineLimit(1)
+                            Text(m.subtitle).font(.caption).foregroundStyle(Ink.secondary).lineLimit(1)
+                        }
+                        Spacer()
+                        Image(systemName:"chevron.right").font(.caption).foregroundStyle(Ink.secondary)
+                    }.padding(10).pane(20)
+                }
+            }
+        }
+    }
+    private func source(_ m: Movie) -> String {
+        if app.isSubscription(m) { return "TVBox" }
+        if let row = app.library[m.id] { return app.connections.first { $0.id == row.source }?.label ?? "本地" }
+        return app.offline ? "TMDB 资料":"在线片库"
     }
 }

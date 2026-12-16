@@ -3,13 +3,26 @@ import MediaPlayer
 import AVKit
 
 enum Panel: String, CaseIterable {
-    case subtitles = "字幕", audio = "声场", video = "画质", speed = "倍速", episodes = "选集"
+    case comments = "弹幕", subtitles = "字幕", audio = "声场", video = "画质", episodes = "选集"
+    var icon: String {
+        switch self {
+        case .comments: "text.bubble.fill"
+        case .subtitles: "captions.bubble.fill"
+        case .audio: "headphones"
+        case .video: "wand.and.stars"
+        case .episodes: "rectangle.stack.fill"
+        }
+    }
 }
 struct PlayerScreen: View {
     @StateObject private var player: Playback
     @State private var controls = true
     @State private var locked = false
     @State private var dash = false
+    @State private var fan = false
+    @State private var ripple: CGPoint?
+    @State private var savedRate = 1.0
+    @State private var token = UUID()
     @State private var panel: Panel?
     @State private var hideTask: Task<Void,Never>?
     @State private var hold = false
@@ -33,7 +46,15 @@ struct PlayerScreen: View {
         GeometryReader { geo in
             ZStack {
                 Ink.black.ignoresSafeArea()
-                FilmSurface { player.start($0) }.scaleEffect(zoom*pinch).ignoresSafeArea()
+                picture.scaleEffect(zoom*pinch).ignoresSafeArea()
+                if player.tuning.ambilight {
+                    Rectangle().stroke(player.light,lineWidth:20).blur(radius:22).opacity(0.74)
+                        .ignoresSafeArea().allowsHitTesting(false)
+                }
+                DanmakuOverlayView(player:player).allowsHitTesting(false)
+                if let ripple {
+                    Ripple(forward:ripple.x > geo.size.width/2).position(ripple).id(token).allowsHitTesting(false)
+                }
                 DeviceVolume(view:volume).frame(width:110,height:30).opacity(0.02).offset(x:-geo.size.width*2).allowsHitTesting(false)
                 touchPlane(geo.size.width)
                 if player.waiting && player.fault == nil { ProgressView().allowsHitTesting(false) }
@@ -44,7 +65,7 @@ struct PlayerScreen: View {
                         bottom(geo.size.height).zIndex(2)
                     }.padding(.horizontal,20).padding(.vertical,8).transition(.opacity)
                 }
-                if !locked && !dash && panel == nil && player.fault == nil {
+                if !locked && !dash && !fan && panel == nil && player.fault == nil {
                     Countdown(player:player).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.bottomTrailing)
                         .padding(.bottom,controls ? 112:18).padding(.trailing,20)
                 }
@@ -55,10 +76,6 @@ struct PlayerScreen: View {
                 if let column {
                     Energy(left:column,level:level).frame(maxWidth:.infinity,alignment:column ? .leading:.trailing)
                         .padding(.horizontal,32).allowsHitTesting(false)
-                }
-                if panel == .episodes {
-                    EpisodeDrawer(player:player) { dismiss() }.frame(width:320).padding(14)
-                        .frame(maxWidth:.infinity,alignment:.trailing).transition(.move(edge:.trailing))
                 }
                 if locked && controls {
                     Button { locked = false; reveal() } label: { Image(systemName:"lock.fill").iconButton(48) }
@@ -80,44 +97,46 @@ struct PlayerScreen: View {
             if phase == .active && resume { player.set("vid","auto"); player.pause(false); resume = false }
             else if phase == .active { player.set("vid","auto") }
         }
+        .onChange(of:player.waiting) { _,waiting in if !waiting { reveal() } }
         .onChange(of:player.dragging) { _,_ in reveal() }
     }
+    @ViewBuilder var picture: some View {
+        #if DEBUG && targetEnvironment(simulator)
+        if let source = player.simulatorPlayer { SampleSurface(source:source).onAppear { player.startSample() } }
+        else { FilmSurface { player.start($0) } }
+        #else
+        FilmSurface { player.start($0) }
+        #endif
+    }
     private func top(_ size: CGSize) -> some View {
-        let available = max(0,size.width-64)
-        let center = min(220,available*0.39)
-        let side = max(0,(available-center-16)/2)
-        let popupHeight = max(0,size.height-8-50-10-8)
-        return HStack(spacing:8) {
-            HStack(spacing:6) {
-                Button { app.playing = nil } label: { Image(systemName:"chevron.left").frame(width:32,height:38) }
-                Text(item.movie.title).font(Ink.card).lineLimit(1).truncationMode(.tail)
-            }.frame(width:side,alignment:.leading)
-            Button {
-                Motion.liquidMorph.fire()
-                withAnimation(Motion.liquid) { panel = nil; dash.toggle() }
-                reveal()
-            } label: {
-                HStack(spacing:6) {
-                    Text(spec).lineLimit(1).minimumScaleFactor(0.65)
-                    Image(systemName:dash ? "chevron.up" : "chevron.down").font(.caption2)
-                }.font(Ink.mono).padding(.horizontal,10).frame(height:32).bubble()
-            }.frame(width:center)
-            HStack(spacing:14) {
-                RoutePicker().frame(width:32,height:32)
-                Button { locked = true; dismiss() } label: { Image(systemName:"lock.open").frame(width:32,height:38) }
-            }.frame(width:side,alignment:.trailing)
-        }.padding(.horizontal,12).frame(height:50).bubble()
+        HStack {
+            Button { app.playing = nil } label: {
+                HStack(spacing:7) {
+                    Image(systemName:"chevron.left")
+                    Text(item.movie.title).font(Ink.card).lineLimit(1).truncationMode(.tail)
+                }.padding(.horizontal,14).frame(height:38).bubble()
+            }.frame(maxWidth:max(80,(size.width-270)/2),alignment:.leading)
+            Spacer()
+            RoutePicker().frame(width:38,height:38).bubble()
+            Button { locked = true; dismiss() } label: { Image(systemName:"lock.open").iconButton() }
+        }.frame(height:40)
             .overlay(alignment:.top) {
-                if dash {
-                    ScrollView {
-                        Dashboard(player:player)
-                    }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .frame(width:min(380,max(0,size.width-40)),height:min(184,popupHeight))
-                    .pane(24,heavy:true)
-                    .padding(.top,60)
-                    .transition(.scale(scale:0.55,anchor:.top).combined(with:.opacity))
-                }
+                Button {
+                    Motion.liquidMorph.fire()
+                    withAnimation(Motion.liquid) { fan = false; panel = nil; dash.toggle() }
+                    reveal()
+                } label: {
+                    VStack(spacing:0) {
+                        HStack(spacing:8) {
+                            Text(spec).foregroundStyle(Ink.gold).lineLimit(1).minimumScaleFactor(0.6)
+                            Spacer()
+                            Image(systemName:"waveform").symbolEffect(.variableColor.iterative,options:.repeating,isActive:!player.paused)
+                            Text(f.rate.map { String(format:"%.1f Mbps",$0) } ?? "— Mbps").foregroundStyle(Ink.cyan)
+                        }.font(Ink.mono).padding(.horizontal,14).frame(height:34)
+                        if dash { Dashboard(player:player).transition(.opacity) }
+                    }.frame(width:dash ? 352:214,height:dash ? 192:34,alignment:.top)
+                        .pane(dash ? 28:17,heavy:true).iridescent(dash ? 28:17)
+                }.accessibilityIdentifier("dashboard")
             }
     }
     private var spec: String {
@@ -128,49 +147,61 @@ struct PlayerScreen: View {
         return parts.filter { !$0.isEmpty }.joined(separator:" · ")
     }
     private func bottom(_ height: CGFloat) -> some View {
-        VStack(spacing:0) {
-            Scrubber(player:player)
-            HStack(spacing:12) {
-                Button { player.seek(f.position-15); reveal() } label: { Image(systemName:"gobackward.15").iconButton(36) }
-                Button { player.pause(!player.paused); reveal() } label: {
-                    Image(systemName:player.paused ? "play.fill":"pause.fill").iconButton(40)
-                }
-                Button { player.seek(f.position+15); reveal() } label: { Image(systemName:"goforward.15").iconButton(36) }
-                Spacer(minLength:0)
-                ForEach(Panel.allCases,id:\.self) { p in
-                    if p != .episodes || item.episode != nil {
-                        Button {
-                            Motion.snappyPop.fire()
-                            withAnimation(Motion.pop) { dash = false; panel = panel == p ? nil:p }
-                            reveal()
-                        } label: {
-                            Text(p.rawValue).font(Ink.card).foregroundStyle(panel == p ? Ink.cyan:Ink.primary)
-                                .frame(minWidth:36,minHeight:40)
-                        }.overlay(alignment:.topTrailing) {
-                            if panel == p && p != .episodes {
-                                let lift = min(280,max(140,height-100))
-                                ControlPanel(player:player,kind:p,zoom:$zoom)
-                                    .frame(width:312,height:lift).pane(24,heavy:true)
-                                    .offset(x:cardShift(p),y:-lift-12)
-                                    .transition(.scale(scale:0.86,anchor:UnitPoint(x:1-cardShift(p)/312,y:1))
-                                        .combined(with:.offset(y:16)).combined(with:.opacity))
-                            }
-                        }
-                    }
-                }
+        HStack(spacing:12) {
+            Button { player.pause(!player.paused); reveal() } label: {
+                Image(systemName:player.paused ? "play.fill":"pause.fill").iconButton(42).iridescent()
             }
-        }.padding(.horizontal,16).padding(.vertical,6)
-            .background { Color.clear.pane(24) }
-    }
-    func cardShift(_ p: Panel) -> CGFloat {
-        let n = Panel.allCases.firstIndex(of:p) ?? 0
-        return CGFloat(max(0,(item.episode == nil ? 3:4)-n))*48
+            Scrubber(player:player).shadow(radius:4)
+            ZStack {
+                ForEach(Array(Panel.allCases.enumerated()),id:\.offset) { i,p in
+                    let pos = NavigationOrbit.petals[i]
+                    Button {
+                        Motion.snappyPop.fire()
+                        withAnimation(Motion.liquid) { panel = p; fan = false; dash = false }
+                        reveal()
+                    } label: { Image(systemName:p.icon).iconButton(44) }
+                        .accessibilityLabel(p.rawValue).accessibilityIdentifier("petal\(i)")
+                        .scaleEffect(fan ? 1:0.22).opacity(fan ? 1:0)
+                        .offset(x:fan ? CGFloat(pos.0):0,y:fan ? CGFloat(pos.1):0)
+                        .animation(Motion.pop.delay(fan ? 0.04*Double(i):0),value:fan)
+                        .allowsHitTesting(fan).accessibilityHidden(!fan)
+                }
+                Button {
+                    Motion.snappyPop.fire()
+                    withAnimation(Motion.pop) { fan.toggle(); dash = false; panel = nil }
+                    reveal()
+                } label: {
+                    Image(systemName:"sparkle").font(.title2).iconButton(52).iridescent()
+                        .rotationEffect(.degrees(fan ? 45:0))
+                }.accessibilityLabel("播控").accessibilityIdentifier("controlHub")
+            }.frame(width:52,height:52)
+        }.overlay(alignment:.bottomTrailing) {
+            if let panel {
+                let index = Panel.allCases.firstIndex(of:panel) ?? 0
+                let pos = NavigationOrbit.petals[index]
+                let anchor = UnitPoint(x:1-CGFloat(abs(pos.0))/296,y:1-CGFloat(max(0,-pos.1-52))/max(1,height-88))
+                ControlPanel(player:player,kind:panel,zoom:$zoom,close:dismiss)
+                    .frame(width:296,height:min(312,max(160,height-86))).pane(28,heavy:true).iridescent(28)
+                    .transition(.scale(scale:0.12,anchor:anchor).combined(with:.opacity))
+                    .padding(.bottom,62)
+            }
+        }
     }
 
     func touchPlane(_ width: CGFloat) -> some View {
         Color.clear.contentShape(Rectangle())
+            .onTapGesture(count:2) { point in
+                guard !locked, panel == nil else { return }
+                player.seek(f.position+(point.x > width/2 ? 15:-15))
+                Motion.magneticTick.fire()
+                token = UUID()
+                ripple = point
+                let id = token
+                Task { try? await Task.sleep(for:.milliseconds(720)); if token == id { ripple = nil } }
+                reveal()
+            }
             .onTapGesture {
-                if panel != nil || dash { dismiss() }
+                if panel != nil || dash || fan { dismiss() }
                 else if controls { withAnimation(Motion.pop) { controls = false } }
                 else { reveal() }
             }
@@ -180,6 +211,7 @@ struct PlayerScreen: View {
                     guard !locked, column == nil, panel == nil else { return }
                     if case .second(true,let v) = state {
                         if !hold {
+                            savedRate = player.speed
                             Motion.snappyPop.fire()
                             withAnimation(Motion.pop) { hold = true; dash = false; player.rate(2) }
                         }
@@ -189,7 +221,7 @@ struct PlayerScreen: View {
                         if player.speed != value { Motion.magneticTick.fire(); withAnimation(Motion.tick) { player.rate(value) } }
                     }
                 }.onEnded { _ in
-                    if hold { withAnimation(Motion.pop) { player.rate(1); hold = false; extended = false }; reveal() }
+                    if hold { withAnimation(Motion.pop) { player.rate(savedRate); hold = false; extended = false }; reveal() }
                 })
             .simultaneousGesture(DragGesture(minimumDistance:14).onChanged { drag in
                 guard !locked, panel == nil, !hold, abs(drag.translation.height) > abs(drag.translation.width) else { return }
@@ -212,13 +244,16 @@ struct PlayerScreen: View {
         hideTask?.cancel()
         withAnimation(Motion.pop) { controls = true }
         hideTask = Task {
+            #if DEBUG && targetEnvironment(simulator)
+            if player.simulatorPlayer != nil { return }
+            #endif
             try? await Task.sleep(for:.seconds(3))
-            if !Task.isCancelled && panel == nil && !dash && !player.dragging {
+            if !Task.isCancelled && !fan && panel == nil && !dash && !player.dragging && !player.waiting {
                 withAnimation(Motion.pop) { controls = false }
             }
         }
     }
-    func dismiss() { withAnimation(Motion.pop) { panel = nil; dash = false }; reveal() }
+    func dismiss() { withAnimation(Motion.pop) { panel = nil; dash = false; fan = false }; reveal() }
 }
 
 private struct DeviceVolume: UIViewRepresentable {
@@ -241,8 +276,8 @@ private struct Energy: View {
     @State private var stretch = false
     var body: some View {
         VStack {
-            Color.clear.frame(width:8,height:136).bubble()
-                .overlay(alignment:.bottom) { Capsule().fill(.white).frame(width:8,height:136*level).shimmer() }
+            Color.clear.frame(width:22,height:136).bubble()
+                .overlay(alignment:.bottom) { Capsule().fill(.white).frame(width:22,height:136*level).shimmer() }
                 .scaleEffect(y:stretch ? 1.08:1)
             Image(systemName:left ? "sun.max.fill":"speaker.wave.2.fill").font(.caption)
         }.onChange(of:level == 0 || level == 1) { _,edge in
@@ -265,5 +300,17 @@ private struct HoldRate: View {
                 }
             } else { Text("2.0x  左右微滑变速") }
         }.font(Ink.mono).padding(.horizontal,20).frame(height:40).bubble()
+    }
+}
+
+private struct Ripple: View {
+    var forward: Bool
+    @State private var expand = false
+    var body: some View {
+        ZStack {
+            Circle().stroke(Ink.cyan,lineWidth:1).frame(width:32,height:32).scaleEffect(expand ? 5:0.4)
+            Text(forward ? "+15s":"−15s").font(Ink.mono.bold()).offset(y:expand ? -32:0)
+        }.shadow(color:Ink.cyan,radius:8).opacity(expand ? 0:1)
+            .onAppear { withAnimation(.easeOut(duration:0.68)) { expand = true } }
     }
 }

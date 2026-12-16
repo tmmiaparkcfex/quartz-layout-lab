@@ -18,6 +18,16 @@ struct Garage: View {
                 }.padding(.horizontal,20)
                 ScrollView(.horizontal) {
                     HStack(spacing:12) {
+                        Button {
+                            app.openTVBox = true
+                            withAnimation(Motion.stage) { app.adding = true }
+                        } label: {
+                            VStack(alignment:.leading,spacing:13) {
+                                Image(systemName:"dot.radiowaves.left.and.right").font(.title2).foregroundStyle(Ink.cyan)
+                                Text("TVBox").font(Ink.section)
+                                Label("导入订阅源",systemImage:"plus").font(.caption.bold())
+                            }.frame(width:132,alignment:.leading).padding(18).pane().iridescent(24)
+                        }.accessibilityIdentifier("tvbox")
                         ForEach(app.connections) { c in
                             let count = app.library.values.filter { $0.source == c.id }.count
                             VStack(alignment:.leading,spacing:12) {
@@ -29,13 +39,13 @@ struct Garage: View {
                                     else { Text("离线").font(Ink.badge) }
                                 }
                                 Text("\(count) 部").font(Ink.section)
-                                Text("私库原生直连 · 免验片").font(Ink.card).foregroundStyle(Ink.secondary)
+                                Text("本机直连").font(Ink.card).foregroundStyle(Ink.secondary)
                                 Button("移除本机连接") { app.remove(c.id) }.font(.caption).foregroundStyle(Ink.secondary)
                             }.padding(18).frame(width:210).pane()
                         }
                     }.padding(.horizontal,20)
                 }.scrollIndicators(.hidden)
-                if app.connections.isEmpty {
+                if app.connections.isEmpty && app.wall.isEmpty {
                     VStack(spacing:20) {
                         Image(systemName:"film.stack").font(.system(size:56,weight:.thin)).foregroundStyle(Ink.cyan)
                         Text("从自己的媒体库开始").font(Ink.section)
@@ -59,9 +69,12 @@ struct AddSource: View {
     @State private var status = ""
     @State private var task: Task<Void,Never>?
     @State private var folder = false
+    @State private var require4K = true
+    @State private var enrich = true
+    @State private var sync = false
     var body: some View {
         ZStack(alignment:.bottom) {
-            Color(rgb:0x040508).opacity(0.68).ignoresSafeArea().onTapGesture { close() }
+            Color(rgb:0x040508).opacity(0.30).ignoresSafeArea().onTapGesture { close() }
             VStack(spacing:18) {
                 HStack {
                     Text(kind?.rawValue ?? "添加来源").font(Ink.section)
@@ -69,7 +82,8 @@ struct AddSource: View {
                     Button { close() } label: { Image(systemName:"xmark").iconButton() }
                 }
                 if let kind {
-                    if kind == .local {
+                    if kind == .tvbox { tvFields }
+                    else if kind == .local {
                         Button { folder = false; picking = true } label: { Label("从「文件」选片",systemImage:"film").cta() }
                         Button { folder = true; picking = true } label: { Label("打开目录",systemImage:"folder").padding().bubble() }
                         if app.drives.contains(.pan115) {
@@ -94,6 +108,8 @@ struct AddSource: View {
                 }
                 if !status.isEmpty { Text(status).font(Ink.card).foregroundStyle(Ink.secondary) }
             }.padding(20).pane(30,heavy:true).padding(12).transition(.move(edge:.bottom))
+        }.onAppear {
+            if app.openTVBox { kind = .tvbox; entry = Connection(kind:.tvbox); app.openTVBox = false }
         }.fileImporter(isPresented:$picking,allowedContentTypes:folder ? [.folder]:[.data]) { result in
             do {
                 let url = try result.get()
@@ -103,6 +119,21 @@ struct AddSource: View {
                 local.bookmark = try url.bookmarkData(options:.minimalBookmark,includingResourceValuesForKeys:nil,relativeTo:nil)
                 connect(local)
             } catch { status = "无法读取所选文件" }
+        }
+    }
+    var tvFields: some View {
+        VStack(spacing:10) {
+            TextField("订阅地址或 JSON",text:$entry.address,axis:.vertical)
+                .lineLimit(2...4).padding(12).pane(16).textInputAutocapitalization(.never).autocorrectionDisabled()
+            CrystalToggle("仅保留 4K 片源",isOn:$require4K)
+            CrystalToggle("使用 TMDB 海报与双语字幕",isOn:$enrich)
+            CrystalToggle("同步到影片服务",isOn:$sync)
+            Text(sync ? "仅同步不含查询参数的外部链接和片名。" : "按来源标注筛选；实际规格以播放时为准。")
+                .font(.caption).foregroundStyle(Ink.secondary)
+            Button {
+                entry.require4K = require4K; entry.enrich = enrich; entry.sync = sync
+                connect(entry)
+            } label: { Text("导入订阅源").cta() }.disabled(entry.address.isEmpty)
         }
     }
     func fields(_ type: Connection.Kind) -> some View {
@@ -120,6 +151,7 @@ struct AddSource: View {
         status = "正在连接…"
         task = Task {
             do { try await app.add(value) }
+            catch PrismError.empty { status = "没有可导入的视频或分享链接，请检查筛选条件" }
             catch PrismError.reauthorize { app.drives = Drives.bound; status = "授权已失效，请重新扫码" }
             catch { if !Task.isCancelled { status = "连接未完成，请核对地址、权限和凭据" } }
         }
@@ -131,6 +163,7 @@ struct Profile: View {
     @EnvironmentObject var app: Cinema
     let portal: Namespace.ID
     @AppStorage("cleanup") private var cleanup = true
+    @AppStorage("ambilight") private var ambilight = true
     @AppStorage("intro") private var intro = false
     @AppStorage("night") private var night = false
     @AppStorage("subtitle") private var language = "zh,chi,zho"
@@ -147,7 +180,7 @@ struct Profile: View {
                     Text("我的").font(Ink.hero).tracking(-0.6)
                     VStack(alignment:.leading,spacing:16) {
                         HStack {
-                            Label("4K 引擎",systemImage:"triangle").font(Ink.section)
+                            Label("个人网盘",systemImage:"cloud").font(Ink.section)
                             Spacer()
                             Button("绑定网盘") { withAnimation(Motion.stage) { app.binding = true } }.padding(10).bubble()
                         }
@@ -188,21 +221,23 @@ struct Profile: View {
                         }
                         Text("更换 AppID 会解绑原账号及本机 115 目录。扫码授权仅支持个人文件，不含分享接收。")
                             .font(.caption).foregroundStyle(Ink.secondary)
-                        Text(String(format:"已为您自动清理临时缓存 %.1f GB\n当前应用缓存占用 %.1f MB",Double(app.reclaimed)/1e9,Double(app.occupied)/1e6))
+                        Text(String(format:"已清理 %.1f GB\n账本占用 %.1f MB",Double(app.reclaimed)/1e9,Double(app.occupied)/1e6))
                             .font(.system(size:16,weight:.medium)).monospacedDigit().lineSpacing(5)
-                        Toggle("退播清理本应用临时文件",isOn:$cleanup)
+                        CrystalToggle("退播清理本应用临时文件",isOn:$cleanup)
                         Text("仅限本应用创建并核验归属的临时项，不处理其他文件。").font(.caption).foregroundStyle(Ink.secondary)
-                    }.padding(20).pane(26)
+                    }.padding(16).pane(26).iridescent(26)
+                    EngineSettings()
                     VStack(spacing:16) {
-                        Toggle("默认跳过片头",isOn:$intro)
-                        Toggle("深夜人声增强",isOn:$night)
+                        CrystalToggle("屏幕溢光",isOn:$ambilight)
+                        CrystalToggle("默认跳过片头",isOn:$intro)
+                        CrystalToggle("深夜人声增强",isOn:$night)
                         HStack {
                             Text("字幕偏好")
                             Spacer()
                             TextField("语言代码",text:$language).multilineTextAlignment(.trailing).frame(width:140)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                         }
-                        Toggle("磁力流式兜底",isOn:$magnet)
+                        CrystalToggle("磁力流式兜底",isOn:$magnet)
                         if magnet {
                             TextField("TorrServer · 留空使用影片中控",text:$server)
                                 .keyboardType(.URL).autocorrectionDisabled().textInputAutocapitalization(.never)
@@ -234,7 +269,7 @@ struct Profile: View {
                     }.padding(20).pane()
                     VStack(alignment:.leading,spacing:12) {
                         Text("影片服务").font(Ink.section)
-                        TextField("HTTPS 根地址（含 /api/v1）",text:$endpoint).padding(12).pane(16)
+                        TextField("HTTPS 或局域网 HTTP · 含 /api/v1",text:$endpoint).padding(12).pane(16)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                         Button("保存并刷新") {
                             guard (try? PrismAPI(base:endpoint).request("home")) != nil else { app.notice("请输入 HTTPS 服务或可信本机/局域网地址"); return }
@@ -242,7 +277,7 @@ struct Profile: View {
                             check = UUID()
                             Task { await app.refresh(); app.notice(app.offline ? "暂未连接影片服务":"片库已同步") }
                         }.padding(12).bubble()
-                        Text("Prism 4K · 0.3.0  /  内测版 · 更新检查未接通").font(.caption).foregroundStyle(Ink.secondary)
+                        Text("Prism · 3.1").font(.caption).foregroundStyle(Ink.secondary)
                     }.padding(20).pane()
                 }.padding(.horizontal,20).font(Ink.card)
                 Rail(shelf:Shelf(id:"watch",title:"我的片单",items:app.catalogue.filter { app.favorites.contains($0.id) }),portal:portal)
@@ -251,7 +286,7 @@ struct Profile: View {
             endpoint = app.api.base
             clientID = Pan115Provider.appID
             server = UserDefaults.standard.string(forKey:"torrServer") ?? ""
-        }.tint(Ink.green)
+        }.tint(Ink.cyan)
     }
 }
 
@@ -266,11 +301,11 @@ struct BindCard: View {
     private let drives: [Drive] = [.mobile_cloud,.tianyi_cloud,.quark,.pan115]
     var body: some View {
         ZStack(alignment:.bottom) {
-            Color(rgb:0x040508).opacity(0.68).ignoresSafeArea().onTapGesture { close() }
+            Color(rgb:0x040508).opacity(0.30).ignoresSafeArea().onTapGesture { close() }
             ZStack {
                 front.opacity(drive == nil ? 1:0).allowsHitTesting(drive == nil)
                 back.rotation3DEffect(.degrees(180),axis:(x:0,y:1,z:0)).opacity(drive == nil ? 0:1).allowsHitTesting(drive != nil)
-            }.padding(20).frame(maxWidth:.infinity).frame(height:540).pane(32,heavy:true)
+            }.padding(20).frame(maxWidth:.infinity).frame(height:500).pane(32,heavy:true).iridescent(32)
                 .rotation3DEffect(.degrees(drive == nil ? 0:180),axis:(x:0,y:1,z:0),perspective:0.65)
                 .padding(12).transition(.move(edge:.bottom))
         }.task(id:drive) { await login() }
@@ -279,7 +314,7 @@ struct BindCard: View {
     var front: some View {
         VStack(alignment:.leading,spacing:20) {
             Text("绑定个人网盘").font(.system(size:25,weight:.bold))
-            Text("仅在本机保存授权 · 官方通道开放后可用转存与自洁").font(Ink.card).foregroundStyle(Ink.secondary)
+            Text("凭证仅存本机钥匙串。分享接收需另获官方权限。").font(Ink.card).foregroundStyle(Ink.secondary)
             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:12) {
                 ForEach(drives.indices,id:\.self) { i in
                     Button {
@@ -349,4 +384,54 @@ struct BindCard: View {
         }
     }
     func close() { withAnimation(Motion.stage) { app.pending = nil; app.binding = false; app.drives = Drives.bound } }
+}
+
+
+private struct EngineSettings: View {
+    @EnvironmentObject var app: Cinema
+    @AppStorage("comments.enabled") private var enabled = true
+    @State private var personal = ""
+    @State private var openKey = ""
+    @State private var custom = ""
+    @State private var show = false
+    var body: some View {
+        VStack(alignment:.leading,spacing:10) {
+            HStack {
+                Text("刮削、字幕与弹幕").font(Ink.section)
+                Spacer()
+                Button { withAnimation(Motion.pop) { show.toggle() } } label: {
+                    Image(systemName:show ? "chevron.up":"slider.horizontal.3").iconButton(32)
+                }.accessibilityLabel("编辑服务设置")
+            }
+            CrystalToggle("在线彩色弹幕",isOn:$enabled)
+            Text("优先读取本机缓存，未命中时按片名与集数在线匹配。优酷、芒果需聚合源提供。")
+                .font(.caption).foregroundStyle(Ink.secondary)
+            if show {
+                SecureField("自定义 TMDB Key · 留空使用内置配置",text:$personal).padding(12).pane(14)
+                SecureField("OpenSubtitles API Key · 可选",text:$openKey).padding(12).pane(14)
+                TextField("danmu_api / 弹弹play v2 根地址",text:$custom).keyboardType(.URL).padding(12).pane(14)
+                Text("仅在本机钥匙串保存。自定义服务会收到片名和集数。")
+                    .font(.caption).foregroundStyle(Ink.secondary)
+                Button(action:save) { Text("保存并更新片库").cta() }
+            }
+        }.textInputAutocapitalization(.never).autocorrectionDisabled().padding(16).pane()
+            .onAppear {
+                personal = Vault.read(String.self,"tmdb") ?? ""
+                openKey = Vault.read(String.self,"opensubs") ?? ""
+                custom = Vault.read(String.self,"danmu") ?? ""
+            }
+    }
+    private func save() {
+        guard custom.isEmpty || (try? PrismAPI(base:custom).request("api/v2")) != nil else {
+            app.notice("请填写 HTTPS 或局域网根地址"); return
+        }
+        do {
+            try Vault.store(personal,"tmdb")
+            try Vault.store(openKey,"opensubs")
+            try Vault.store(custom,"danmu")
+            show = false
+            app.notice("服务设置已保存")
+            Task { await app.refresh(); await app.refreshLibraries() }
+        } catch { app.notice("钥匙串写入失败") }
+    }
 }

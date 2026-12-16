@@ -45,7 +45,7 @@ struct FocusCard {
     @Published var library = [String:LibraryEntry]()
     @Published var connections = Vault.read([Connection].self,"sources") ?? []
     @Published var online = Set<String>()
-    @Published var search = false
+    @Published var openTVBox = false
     @Published var adding = false
     @Published var binding = false
     @Published var drives = Drives.bound
@@ -60,7 +60,7 @@ struct FocusCard {
     @Published var occupied: Int64 = 0
     @Published var favorites = Set(UserDefaults.standard.stringArray(forKey:"favorites") ?? [])
     @Published var history = (try? JSONDecoder().decode([String:History].self,from:UserDefaults.standard.data(forKey:"history") ?? Data())) ?? [:]
-    @Published var sunk = false
+
     var api: PrismAPI { PrismAPI(base:UserDefaults.standard.string(forKey:"service") ?? "http://127.0.0.1:8000/api/v1") }
     var wall: [Movie] { library.values.map(\.movie).sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending } }
     var catalogue: [Movie] {
@@ -68,11 +68,59 @@ struct FocusCard {
         return (home.hero_banners + home.shelves.flatMap(\.items) + wall).filter { seen.insert($0.id).inserted }
     }
     private var pillTask: Task<Void,Never>?
-    private var lift: Task<Void,Never>?
+    private var ingest = [String:Task<Void,Never>]()
+    private var warming = Set<String>()
+    var backend: PrismAPI? {
+        guard !offline, UserDefaults.standard.string(forKey:"service") != nil else { return nil }
+        return api
+    }
+    var scraper: BuiltInTMDBScraper {
+        let personal = Vault.read(String.self,"tmdb") ?? ""
+        let built = Bundle.main.object(forInfoDictionaryKey:"PrismMovieKey") as? String ?? ""
+        return BuiltInTMDBScraper(key:personal.isEmpty ? built:personal)
+    }
+    var danmaku: BuiltInDanmakuEngine {
+        BuiltInDanmakuEngine(api:backend,custom:Vault.read(String.self,"danmu") ?? "")
+    }
+    var subtitles: BuiltInSubtitleEngine {
+        BuiltInSubtitleEngine(api:backend,openKey:Vault.read(String.self,"opensubs") ?? "")
+    }
+    func isSubscription(_ m: Movie) -> Bool { library[m.id]?.subscription != nil }
+    func mayEnrich(_ m: Movie) -> Bool {
+        guard let row = library[m.id] else { return m.localID == nil }
+        return connections.first { $0.id == row.source }?.enrich ?? true
+    }
+    func preheat(_ m: Movie) {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-PrismUITest") { return }
+        #endif
+        guard mayEnrich(m), m.tmdb_id > 0 else { return }
+        let first = Selection(movie:m).initialPart
+        let item = m.media_type == "tv" && first.season == nil ? Selection(movie:m,season:1,episode:Episode(episode_number:1)):first
+        guard warming.insert(item.key.slot).inserted else { return }
+        let captions = subtitles, comments = danmaku
+        Task(priority:.background) {
+            defer { warming.remove(item.key.slot) }
+            async let sub = captions.warm(item)
+            async let dm = comments.load(item.key)
+            _ = await (sub,dm)
+        }
+    }
+    func switchPart(_ part: Selection) {
+        guard part.movie.localID != nil else { playing = part; return }
+        guard let row = library[part.movie.id], let entry = library.values.first(where: {
+            $0.source == row.source && $0.movie.tmdb_id == part.movie.tmdb_id &&
+            $0.movie.fileSeason == part.season && $0.movie.fileEpisode == part.episode?.number
+        }) else { notice("片库中未找到该集"); return }
+        playing = Selection(movie:entry.movie,season:part.season,episode:part.episode)
+    }
     private var generation = UUID()
 
     func boot() async {
         UserDefaults.standard.register(defaults:["cleanup":true,"magnet":true,"subtitle":"zh,chi,zho","intro":false])
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-PrismUITest") { seedForSnapshots(); return }
+        #endif
         await stats()
         async let refreshed: Void = refreshLibraries()
         await refresh()
@@ -84,9 +132,34 @@ struct FocusCard {
         loading = true
         let page = try? await api.home()
         guard generation == id else { return }
-        loading = false
         offline = page == nil
-        home = page ?? Home(hero_banners:[],shelves:[])
+        var shelves = (page?.shelves ?? []).enumerated().map { i,shelf in
+            Shelf(id:shelf.id,title:Self.shelfName(shelf.title,index:i),items:shelf.items)
+        }
+        home = Home(hero_banners:page?.hero_banners ?? [],shelves:shelves)
+        let source = scraper
+        await withTaskGroup(of:Shelf?.self) { group in
+            for i in BuiltInTMDBScraper.collections.indices where !shelves.contains(where:{ $0.title == BuiltInTMDBScraper.collections[i].0 }) {
+                group.addTask { await source.collection(i) }
+            }
+            for await result in group {
+                if let result { shelves.append(result) }
+            }
+        }
+        guard generation == id else { return }
+        let order = BuiltInTMDBScraper.collections.map { $0.0 }
+        shelves.sort { (order.firstIndex(of:$0.title) ?? 99) < (order.firstIndex(of:$1.title) ?? 99) }
+        home.shelves = shelves
+        loading = false
+        if home.hero_banners.isEmpty { home.hero_banners = Array(shelves.flatMap(\.items).prefix(8)) }
+        for m in home.hero_banners.prefix(2) { preheat(m) }
+    }
+    static func shelfName(_ title: String,index: Int) -> String {
+        let names = ["正在热映","高分精选","热门剧集","动画","纪录片"]
+        for (i,pattern) in ["院线|新片|热映","高分|杜比","剧集|电视剧","动画|动漫","纪录"].enumerated() {
+            if title.capture(pattern) != nil { return names[i] }
+        }
+        return names.indices.contains(index) ? names[index]:"更多影片"
     }
     func refreshLibraries() async {
         for c in connections {
@@ -106,11 +179,20 @@ struct FocusCard {
         try Vault.store(connections + [c],"sources")
         connections.append(c)
         install(c,entries)
+        if c.kind == .tvbox, c.sync == true {
+            Task {
+                do {
+                    let total = try await BuiltInTVBoxImporter(require4K:c.require4K ?? true).sync(entries.compactMap(\.subscription),api:api)
+                    notice("已同步 · 服务端共 \(total) 个订阅")
+                } catch { notice("已在本机添加，未同步到影片服务") }
+            }
+        }
         withAnimation(Motion.stage) { adding = false; tab = 1 }
     }
     func remove(_ id: String) {
         let rest = connections.filter { $0.id != id }
         do { try Vault.store(rest,"sources") } catch { return }
+        ingest.removeValue(forKey:id)?.cancel()
         connections = rest
         online.remove(id)
         library = library.filter { $0.value.source != id }
@@ -119,6 +201,33 @@ struct FocusCard {
         library = library.filter { $0.value.source != c.id }
         library.merge(entries.map { ($0.movie.id,$0) }, uniquingKeysWith:{ _,new in new })
         online.insert(c.id)
+        ingest[c.id]?.cancel()
+        guard c.enrich != false else { return }
+        let source = scraper
+        ingest[c.id] = Task(priority:.utility) {
+            for var row in entries {
+                if Task.isCancelled { return }
+                let media = ReleaseName(row.movie.title).media
+                guard var m = try? await source.scrape(media), !Task.isCancelled, library[row.movie.id]?.source == c.id else { continue }
+                m.localID = row.movie.id
+                if m.media_type == "tv" {
+                    m.fileSeason = media.season ?? 1
+                    m.fileEpisode = media.episode ?? 1
+                    if Selection(movie:m).parts.allSatisfy({ $0.season != m.fileSeason || $0.episode?.number != m.fileEpisode }) {
+                        m.seasons = [Season(season_number:m.fileSeason,episodes:[Episode(episode_number:m.fileEpisode)])]
+                    }
+                }
+                row.movie = m
+                // No original Emby/Plex headers on TMDB artwork.
+                row.artHeaders = [:]
+                library[m.id] = row
+                while warming.count >= 3 {
+                    if Task.isCancelled { return }
+                    try? await Task.sleep(for:.milliseconds(280))
+                }
+                preheat(m)
+            }
+        }
     }
     func favorite(_ m: Movie) {
         Motion.magneticTick.fire()
@@ -144,6 +253,15 @@ struct FocusCard {
         }
     }
     func play(_ m: Movie, selection: Selection? = nil) {
+        if let subscription = library[m.id]?.subscription, let drive = subscription.drive {
+            notice(drive.name+" · 暂无分享接收权限，可从官方应用保存后导入",seconds:3)
+            return
+        }
+        if m.localID == nil && offline {
+            if let local = wall.first(where:{ $0.tmdb_id == m.tmdb_id && $0.media_type == m.media_type }) { play(local) }
+            else { notice("仅有影片资料，请添加可播放的来源"); tab = 1; detail = nil; adding = true }
+            return
+        }
         if m.localID == nil && m.media_type == "tv" && m.seasons == nil {
             Task {
                 guard let result = try? await api.detail(m), result.seasons != nil else { notice("暂未获取到剧集"); return }
@@ -151,7 +269,8 @@ struct FocusCard {
             }
             return
         }
-        let item = selection ?? resume(m) ?? Selection(movie:m).parts.first ?? Selection(movie:m)
+        let item = selection ?? resume(m) ?? Selection(movie:m).initialPart
+        if m.localID != nil && item.episode != nil { switchPart(item); preview = nil; return }
         if m.media_type == "tv" && item.episode == nil { notice("暂无可播剧集"); return }
         Motion.cinemaStage.fire()
         withAnimation(Motion.stage) {
@@ -179,16 +298,6 @@ struct FocusCard {
             pillTask = Task {
                 try? await Task.sleep(for:.seconds(seconds))
                 if !Task.isCancelled { withAnimation(Motion.liquid) { pill = nil } }
-            }
-        }
-    }
-    func scroll(_ down: Bool) {
-        lift?.cancel()
-        if sunk != down { withAnimation(Motion.pop) { sunk = down } }
-        if down {
-            lift = Task {
-                try? await Task.sleep(for:.milliseconds(300))
-                if !Task.isCancelled { withAnimation(Motion.pop) { sunk = false } }
             }
         }
     }

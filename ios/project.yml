@@ -14,8 +14,8 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "1"
-    CURRENT_PROJECT_VERSION: 3
-    MARKETING_VERSION: 0.3.0
+    CURRENT_PROJECT_VERSION: 31
+    MARKETING_VERSION: 3.1.0
     GENERATE_INFOPLIST_FILE: YES
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
 targets:
@@ -35,6 +35,9 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         PAN115_CLIENT_ID: ""
         SUPPORTS_MACCATALYST: NO
+      configs:
+        Release:
+          EXCLUDED_SOURCE_FILE_NAMES: "sim-*.jpg sim-*.mp4"
     dependencies:
       - package: MPVKit
         product: MPVKit
@@ -51,15 +54,27 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: studio.prism.Prism4KTests
     dependencies:
       - target: Prism4K
+  Prism4KUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Prism4KUITests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: studio.prism.Prism4KUITests
+        TEST_TARGET_NAME: Prism4K
+    dependencies:
+      - target: Prism4K
 schemes:
   Prism4K:
     build:
       targets:
         Prism4K: all
         Prism4KTests: [test]
+        Prism4KUITests: [test]
     test:
       config: Debug
       targets:
         - Prism4KTests
+        - Prism4KUITests
     archive:
       config: Release

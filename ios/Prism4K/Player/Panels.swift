@@ -2,6 +2,7 @@ import SwiftUI
 import AVFoundation
 
 struct Tuning {
+    var ambilight = UserDefaults.standard.object(forKey:"ambilight") as? Bool ?? true
     var group = 0
     var scale = 1.0
     var position = 95.0
@@ -19,32 +20,37 @@ struct ControlPanel: View {
     @ObservedObject var player: Playback
     let kind: Panel
     @Binding var zoom: CGFloat
+    var close: () -> Void
 
     var body: some View {
-        ScrollView {
+        if kind == .episodes { EpisodeDrawer(player:player,close:close) }
+        else { ScrollView {
             VStack(alignment:.leading,spacing:12) {
-                Text(kind.rawValue).font(Ink.section)
+                HStack {
+                    Text(kind.rawValue).font(Ink.section)
+                    Spacer()
+                    Button(action:close) { Image(systemName:"xmark").iconButton(30) }
+                }
                 switch kind {
                 case .subtitles: subtitles
                 case .audio: audio
-                case .video: video
-                case .speed: speed
+                case .video: video; Text("播放速度"); speed
+                case .comments: CommentPanel(player:player)
                 case .episodes: EmptyView()
                 }
             }.font(Ink.card).padding(16)
-        }.scrollIndicators(.hidden).tint(Ink.cyan)
+        }.scrollIndicators(.hidden).tint(Ink.cyan) }
     }
     @ViewBuilder var subtitles: some View {
-        Switcher(choices:["内封字幕","云端双语","AI 补译"],index:$player.tuning.group)
-        if player.tuning.group == 2 {
-            Text("AI 补译尚未接通").foregroundStyle(Ink.secondary)
-        } else {
+        Switcher(choices:["字幕轨道","在线匹配"],index:$player.tuning.group)
+        Group {
             if player.tuning.group == 1 {
+                Button("重新匹配并挂载") { player.refreshSubtitles() }.padding(10).bubble()
                 cloudList.task { await player.searchSubtitles() }
             } else { tracks(false) }
-            HStack { Text("字号"); Slider(value:$player.tuning.scale,in:0.5...2,step:0.05) }
+            HStack { Text("字号"); CrystalSlider(value:$player.tuning.scale,in:0.5...2,step:0.05) }
                 .onChange(of:player.tuning.scale) { _,x in player.set("sub-scale",String(x)) }
-            HStack { Text("位置"); Slider(value:$player.tuning.position,in:5...100,step:1) }
+            HStack { Text("位置"); CrystalSlider(value:$player.tuning.position,in:5...100,step:1) }
                 .onChange(of:player.tuning.position) { _,x in player.set("sub-pos",String(Int(x))) }
             HStack {
                 Button("−0.5s") { player.tuning.delay -= 0.5 }.padding(8).bubble()
@@ -98,16 +104,10 @@ struct ControlPanel: View {
     }
     @ViewBuilder var audio: some View {
         tracks(true)
-        Toggle(isOn:$player.tuning.night) {
-            HStack {
-                if player.tuning.night {
-                    Image(systemName:"waveform").foregroundStyle(Ink.gold)
-                        .symbolEffect(.variableColor.iterative,options:.repeating)
-                }
-                Text("深夜人声增强（DRC）")
-            }
-        }.onChange(of:player.tuning.night) { _,enabled in player.night(enabled) }
-        Toggle("空间音频 · 系统多声道",isOn:$player.tuning.spatial)
+        CrystalToggle("深夜人声增强（DRC）",isOn:$player.tuning.night)
+            .shadow(color:player.tuning.night ? Ink.gold.opacity(0.3):.clear,radius:6)
+            .onChange(of:player.tuning.night) { _,enabled in player.night(enabled) }
+        CrystalToggle("空间音频 · 系统多声道",isOn:$player.tuning.spatial)
             .onChange(of:player.tuning.spatial) { _,enabled in
                 do {
                     try AVAudioSession.sharedInstance().setSupportsMultichannelContent(enabled)
@@ -123,11 +123,12 @@ struct ControlPanel: View {
                 player.set("saturation",["0","12","-6"][index])
                 player.set("brightness",["0","4","-8"][index])
             }
-        Toggle("超清锐化",isOn:$player.tuning.sharp)
+        CrystalToggle("屏幕溢光",isOn:$player.tuning.ambilight)
+        CrystalToggle("锐化",isOn:$player.tuning.sharp)
             .onChange(of:player.tuning.sharp) { _,on in player.set("sharpen",on ? "0.7":"0") }
-        Toggle("去色带修复",isOn:$player.tuning.deband)
+        CrystalToggle("去色带修复",isOn:$player.tuning.deband)
             .onChange(of:player.tuning.deband) { _,on in player.set("deband",on ? "yes":"no") }
-        Toggle("Anime4K 动漫超分",isOn:$player.tuning.anime)
+        CrystalToggle("Anime4K 动漫超分",isOn:$player.tuning.anime)
             .onChange(of:player.tuning.anime) { _,on in
                 guard let path = Bundle.main.path(forResource:"Anime4K",ofType:"glsl") else {
                     player.store.notice("未找到 Anime4K 着色器"); return
@@ -164,10 +165,19 @@ struct EpisodeDrawer: View {
             }
             ScrollView {
                 LazyVStack(spacing:14) {
+                    if player.item.parts.isEmpty {
+                        Text(player.item.movie.title).font(Ink.card)
+                        if player.frame.chapters.isEmpty { Text("本片无分集和章节").font(.caption) }
+                        ForEach(player.frame.chapters) { chapter in
+                            Button { player.seek(chapter.id); close() } label: {
+                                HStack { Text(chapter.name); Spacer(); Text(clockText(chapter.id)).font(Ink.mono) }.padding(10).pane(14)
+                            }
+                        }
+                    }
                     ForEach(player.item.parts) { part in
                         Button {
                             close()
-                            if part.id != player.item.id { player.store.playing = part }
+                            if part.id != player.item.id { player.store.switchPart(part) }
                         } label: {
                             HStack {
                                 let now = part.id == player.item.id
@@ -187,6 +197,58 @@ struct EpisodeDrawer: View {
                     }
                 }
             }.scrollIndicators(.hidden)
-        }.padding(18).pane(28,heavy:true)
+        }.padding(18)
+    }
+}
+
+
+private struct CommentPanel: View {
+    @ObservedObject var player: Playback
+    @State private var title = ""
+    @State private var season = ""
+    @State private var episode = ""
+    @State private var edit = false
+    var body: some View {
+        VStack(alignment:.leading,spacing:10) {
+            CrystalToggle("在线彩色弹幕",isOn:$player.commentsConfig.enabled)
+                .onChange(of:player.commentsConfig.enabled) { _,on in
+                    if on && player.comments.isEmpty { player.match() }
+                }
+            Text("\(player.comments.count) 条 · "+player.commentStatus).font(.caption).foregroundStyle(Ink.cyan)
+            Button { edit.toggle() } label: { Label("手动重匹配",systemImage:"arrow.clockwise").padding(10).bubble() }
+            if edit {
+                TextField("片名",text:$title).padding(8).pane(12)
+                HStack {
+                    TextField("季",text:$season).keyboardType(.numberPad)
+                    TextField("集",text:$episode).keyboardType(.numberPad)
+                    Button("匹配") {
+                        let name = title.trimmingCharacters(in:.whitespacesAndNewlines)
+                        guard !name.isEmpty, season.isEmpty || Int(season) != nil, episode.isEmpty || Int(episode) != nil else {
+                            player.store.notice("请核对片名和季集号"); return
+                        }
+                        let y = name == player.item.key.title ? player.item.key.year:nil
+                        player.match(MediaKey(title:name,year:y,season:Int(season),episode:Int(episode)))
+                        edit = false
+                    }.padding(10).bubble()
+                }
+            }
+            Switcher(choices:["25%","50%","75%","全屏"],index:$player.commentsConfig.area)
+            row("透明度",$player.commentsConfig.opacity,0.1...1,0.05)
+            row("字号",$player.commentsConfig.size,14...36,1)
+            row("速度",$player.commentsConfig.speed,0.5...3,0.1)
+            row("偏移（秒）",$player.commentsConfig.offset,-20...20,0.25)
+            CrystalToggle("屏蔽顶部",isOn:$player.commentsConfig.blockTop)
+            CrystalToggle("屏蔽底部",isOn:$player.commentsConfig.blockBottom)
+        }.onAppear {
+            title = player.item.movie.title
+            season = player.item.season.map(String.init) ?? ""
+            episode = player.item.episode.map { String($0.number) } ?? ""
+        }
+    }
+    func row(_ name: String,_ value: Binding<Double>,_ bounds: ClosedRange<Double>,_ step: Double) -> some View {
+        VStack(spacing:5) {
+            HStack { Text(name); Spacer(); Text(String(format:"%.2f",value.wrappedValue)).font(Ink.mono) }
+            CrystalSlider(value:value,in:bounds,step:step)
+        }
     }
 }

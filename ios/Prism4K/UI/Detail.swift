@@ -10,13 +10,13 @@ struct Peek: View {
         GeometryReader { geo in
             let width = geo.size.width*0.88
             ZStack {
-                Color(rgb:0x040508).opacity(0.68).ignoresSafeArea().onTapGesture { withAnimation(Motion.stage) { app.preview = nil } }
+                Color(rgb:0x040508).opacity(0.32).ignoresSafeArea().onTapGesture { withAnimation(Motion.stage) { app.preview = nil } }
                 VStack(spacing:12) {
                     VStack(alignment:.leading,spacing:12) {
                         Artwork(movie:movie,wide:true,aura:true).frame(height:min(230,width*0.5625))
                             .matchedGeometryEffect(id:focus.key,in:portal)
                         Text(movie.title).font(Ink.section).padding(.horizontal,20)
-                        Text(movie.best_spec?.summary ?? "私库直连 · 播放时显示实测参数")
+                        Text(movie.best_spec?.summary ?? "播放时显示实测参数")
                             .font(Ink.mono).foregroundStyle(Ink.cyan).padding(.horizontal,20).padding(.bottom,20)
                     }.pane(30)
                         .background {
@@ -52,34 +52,34 @@ struct Detail: View {
     @State private var info = false
     @State private var season: Int?
     @State private var choosing = false
-    private var m: Movie { full ?? focus.movie }
+    private var m: Movie { full ?? app.library[focus.movie.id]?.movie ?? focus.movie }
     private var current: Season? { m.seasons?.first { $0.number == season } ?? m.seasons?.first }
     private var progress: History? { app.resume(m).flatMap { app.history[$0.id] } }
     var body: some View {
         ZStack(alignment:.top) {
             ScrollView {
                 VStack(alignment:.leading,spacing:20) {
-                    Artwork(movie:m,wide:true,aura:true).frame(height:420)
+                    Artwork(movie:m,wide:true,aura:true).frame(height:400)
                         .matchedGeometryEffect(id:focus.key,in:portal)
                         .overlay(alignment:.bottom) {
                             LinearGradient(colors:[.clear,Ink.black],startPoint:.top,endPoint:.bottom).frame(height:140)
                         }
                     VStack(alignment:.leading,spacing:14) {
-                        Text(m.title).font(Ink.hero).tracking(-0.6).frame(minHeight:34).rise(0)
+                        TitleLogo(movie:m).frame(minHeight:34).rise(0)
                         if !m.subtitle.isEmpty { Text(m.subtitle).font(Ink.card).foregroundStyle(Ink.secondary).rise(1) }
                         Button {
                             Motion.snappyPop.fire()
                             withAnimation(Motion.pop) { info.toggle() }
                         } label: {
-                            HStack { Specs(movie:m); Image(systemName:"info.circle").font(Ink.mono) }
+                            HStack { Specs(movie:m); Text("技术参数").font(.caption); Image(systemName:"info.circle").font(Ink.mono) }
                         }.rise(2)
                         if info {
-                            Text(m.best_spec?.summary ?? "私库原生直连 · 免验片").font(Ink.mono)
+                            Text(m.best_spec?.summary ?? "播放时显示实测参数").font(Ink.mono)
                                 .padding(16).pane(18).transition(.scale(scale:0.86,anchor:.topLeading).combined(with:.opacity))
                         }
                         Button { app.play(m) } label: {
-                            Label(progress.map { "继续播放 · "+clockText($0.time) } ?? "立即播放",systemImage:"play.fill").cta()
-                        }.rise(3)
+                            Label(progress.map { "继续播放 · "+clockText($0.time) } ?? "播放",systemImage:"play.fill").cta()
+                        }.accessibilityIdentifier("detailPlay").rise(3)
                         if let overview = m.overview { Text(overview).font(Ink.card).lineSpacing(5).foregroundStyle(Ink.secondary).rise(4) }
                     }.padding(.horizontal,20).padding(.top,-64)
                     if let current { episodes(current) }
@@ -94,25 +94,40 @@ struct Detail: View {
                                             Artwork(movie:m,overrideURL:address).frame(width:72,height:72).clipShape(Circle())
                                         } else { Image(systemName:"person").iconButton(72) }
                                         Text(person.name).font(Ink.card).lineLimit(1)
+                                        if let role = person.character { Text(role).font(.caption2).foregroundStyle(Ink.secondary).lineLimit(1) }
                                     }.frame(width:88)
                                 }
                             }.padding(.horizontal,20)
                         }.scrollIndicators(.hidden)
                     }
                     let similar = (m.recommendations ?? m.similar)?.filter(\.eligible) ?? []
-                    Rail(shelf:Shelf(id:"similar",title:"同样震撼的真 4K 佳作",items:similar),portal:portal)
+                    Rail(shelf:Shelf(id:"similar",title:"相关推荐",items:similar),portal:portal)
                 }.padding(.bottom,80)
             }.ignoresSafeArea(edges:.top).background(Ink.black.ignoresSafeArea())
             HStack(spacing:12) {
                 Button {
                     Motion.cinemaStage.fire()
                     withAnimation(Motion.stage) { app.detail = nil }
-                } label: { Image(systemName:"chevron.left").iconButton() }
+                } label: { Image(systemName:"chevron.left").iconButton() }.accessibilityIdentifier("detailBack")
                 Spacer()
                 Button { app.favorite(m) } label: { Image(systemName:app.favorites.contains(m.id) ? "star.fill":"star").iconButton() }
                 ShareLink(item:m.title) { Image(systemName:"square.and.arrow.up").iconButton() }
             }.padding(.horizontal,20).padding(.top,8)
-        }.task(id:focus.key) { if m.localID == nil { full = try? await app.api.detail(focus.movie) } }
+        }.task(id:focus.key) {
+            let original = focus.movie
+            if original.localID == nil {
+                if let server = try? await app.backend?.detail(original) { full = server }
+                else if let detail = try? await app.scraper.detail(original) { full = detail }
+            } else { season = original.fileSeason }
+            app.preheat(m)
+        }.task(id:season) {
+            if let season, current?.episodes.isEmpty == true, var result = try? await app.scraper.detail(m,season:season) {
+                result.localID = m.localID
+                result.fileSeason = m.fileSeason
+                result.fileEpisode = m.fileEpisode
+                full = result
+            }
+        }
     }
 
     func episodes(_ current: Season) -> some View {

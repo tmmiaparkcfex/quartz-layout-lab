@@ -11,7 +11,9 @@ enum Ink {
     static let black = Color(rgb:Tokens.black), pad = Color(rgb:Tokens.elevated)
     static let cyan = Color(rgb:Tokens.cyan), green = Color(rgb:Tokens.green), gold = Color(rgb:Tokens.gold)
     static let primary = Color.white.opacity(0.96), secondary = Color.white.opacity(0.64), dim = Color.white.opacity(0.38)
-    static let dark = Color(rgb:0x0E1018).opacity(0.56), heavy = Color(rgb:0x0A0C12).opacity(0.72)
+    static let dark = Color(rgb:0x0C101C).opacity(0.18), heavy = Color(rgb:0x101524).opacity(0.36)
+    static let violet = Color(rgb:0xBF5AF2)
+    static let gleam = LinearGradient(colors:[.white.opacity(0.16),.white.opacity(0.05),.white.opacity(0.11)],startPoint:.topLeading,endPoint:.bottomTrailing)
     static let rim = LinearGradient(colors:Tokens.edge.map { Color.white.opacity($0) },startPoint:.topLeading,endPoint:.bottomTrailing)
     static let prism = LinearGradient(colors:[Color(rgb:0x64D2FF).opacity(0.35),Color(rgb:0xBF5AF2).opacity(0.35),
                                               Color(rgb:0xFF375F).opacity(0.25)],startPoint:.leading,endPoint:.trailing)
@@ -43,11 +45,15 @@ enum Motion: Int {
 extension View {
     func glass<S: InsettableShape>(_ shape: S,heavy: Bool = false) -> some View {
         self.background {
-            shape.fill(heavy ? Material.regular : Material.ultraThin)
+            shape.fill(.ultraThinMaterial)
+                .overlay(shape.fill(Ink.gleam))
                 .overlay(shape.fill(heavy ? Ink.heavy : Ink.dark))
         }
         .clipShape(shape)
         .overlay(shape.strokeBorder(Ink.rim,lineWidth:Tokens.highlight).allowsHitTesting(false))
+    }
+    func iridescent(_ r: CGFloat = 100) -> some View {
+        overlay { CrystalRim(radius:r).allowsHitTesting(false) }
     }
     func pane(_ r: CGFloat = 24,heavy: Bool = false) -> some View { glass(RoundedRectangle(cornerRadius:r,style:.continuous),heavy:heavy) }
     func bubble() -> some View { glass(Capsule()) }
@@ -99,11 +105,15 @@ struct Specs: View {
     let movie: Movie
     var body: some View {
         HStack(spacing:5) {
-            if movie.localID != nil { Tag("私库 · 免验片",Ink.green) }
+
             if let s = movie.best_spec {
-                if s.verified { Tag(s.resolution ?? "4K UHD") }
-                if let hdr = s.hdr, hdr != "SDR" { Tag(hdr,Ink.gold).shimmer() }
-                if let audio = s.audio { Tag(audio,Ink.primary) }
+                if s.verified { Tag("4K") }
+                if let hdr = s.hdr?.uppercased() {
+                    if hdr.contains("DOLBY VISION") || hdr.contains("DV") { Tag("DV",Ink.gold) }
+                    else if hdr.contains("HDR") { Tag("HDR",Ink.gold) }
+                }
+                if s.audio?.lowercased().contains("atmos") == true { Tag("Atmos",Ink.primary) }
+                if s.has_zh_sub == true { Tag("中字",Ink.green) }
                 if (s.fps ?? 0) >= 59 { Tag("60FPS") }
             }
         }
@@ -124,7 +134,7 @@ struct DynamicPill: View {
     }
 }
 
-private final class ArtworkCache: @unchecked Sendable {
+final class ArtworkCache: @unchecked Sendable {
     static let shared = ArtworkCache()
     let images = NSCache<NSString,UIImage>()
     init() { images.totalCostLimit = 80*1024*1024 }
@@ -133,7 +143,15 @@ private final class ArtworkCache: @unchecked Sendable {
         guard ["https","http"].contains(url.scheme ?? ""), url.user == nil, url.password == nil else { throw PrismError.denied }
         var req = URLRequest(url:url)
         req.allHTTPHeaderFields = headers
-        let bytes = try await PrivateHTTP.fetch(req)
+        let bytes: Data
+        let cache = EngineCache()
+        let path = "MetadataCache/Art/"+url.absoluteString.fingerprint
+        let persist = headers.isEmpty && url.host == "image.tmdb.org"
+        if persist, let saved = try? Data(contentsOf:cache.url(path)) { bytes = saved }
+        else {
+            bytes = try await Transport().data(req,limit:12_582_912)
+            if persist { try? cache.write(bytes,path) }
+        }
         try Task.checkCancellation()
         let config: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,
                                       kCGImageSourceShouldCacheImmediately:true,kCGImageSourceThumbnailMaxPixelSize:maxPixels]
@@ -199,7 +217,7 @@ struct Artwork: View {
             guard let url = URL(string:link), url.scheme == "https" || URL(string:app.api.base)?.sameOrigin(url) == true else { return }
             var headers = [String:String]()
             if let entry = app.library[movie.id], link == entry.movie.poster_url { headers = entry.artHeaders }
-            guard let pic = try? await ArtworkCache.shared.fetch(url,headers,key,wide ? 1600:600), !Task.isCancelled else { return }
+            guard let pic = try? await ArtworkCache.shared.fetch(url,headers,key,wide ? 1600:1000), !Task.isCancelled else { return }
             image = pic
             if aura && colors.count < 2 { colors = ArtworkCache.colors(pic) }
         }
@@ -227,4 +245,78 @@ struct Switcher: View {
 func clockText(_ n: Double) -> String {
     let value = Int(min(max(n.isFinite ? n:0,0),9999999))
     return String(format:"%02d:%02d:%02d",value/3600,(value/60)%60,value%60)
+}
+
+private struct CrystalRim: View {
+    var radius: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    var body: some View {
+        TimelineView(.animation(minimumInterval:1/24,paused:reduce)) { stamp in
+            let angle = stamp.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy:6)*60
+            RoundedRectangle(cornerRadius:radius,style:.continuous)
+                .stroke(AngularGradient(colors:[Ink.cyan,Ink.violet,Ink.gold,Ink.cyan],center:.center,angle:.degrees(angle)),lineWidth:1.1)
+                .opacity(0.76).shadow(color:Ink.cyan.opacity(0.45),radius:6)
+        }
+    }
+}
+
+struct CrystalSlider: View {
+    @Binding var value: Double
+    let bounds: ClosedRange<Double>
+    let step: Double
+    init(value: Binding<Double>,in limits: ClosedRange<Double>,step: Double) {
+        _value = value; bounds = limits; self.step = step
+    }
+    func apply(_ x: Double) { value = min(bounds.upperBound,max(bounds.lowerBound,(x/step).rounded()*step)) }
+    var body: some View {
+        GeometryReader { geo in
+            let span = bounds.upperBound-bounds.lowerBound
+            let fraction = max(0,min(1,(value-bounds.lowerBound)/span))
+            ZStack(alignment:.leading) {
+                RoundedRectangle(cornerRadius:14,style:.continuous).fill(Ink.gleam)
+                RoundedRectangle(cornerRadius:14,style:.continuous)
+                    .fill(LinearGradient(colors:[.white,Ink.cyan],startPoint:.leading,endPoint:.trailing))
+                    .frame(width:geo.size.width*fraction).shadow(color:Ink.cyan,radius:6)
+            }.pane(14).contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged {
+                apply(bounds.lowerBound + span * Double($0.location.x/max(geo.size.width,1)))
+            })
+        }.frame(height:30).accessibilityElement().accessibilityValue(String(format:"%.2f",value))
+            .accessibilityAdjustableAction { apply(value + ($0 == .increment ? step:-step)) }
+    }
+}
+struct CrystalToggle: View {
+    let label: String
+    @Binding var on: Bool
+    init(_ label: String,isOn: Binding<Bool>) { self.label = label; _on = isOn }
+    var body: some View {
+        Button {
+            Motion.magneticTick.fire()
+            withAnimation(Motion.pop) { on.toggle() }
+        } label: {
+            HStack {
+                Text(label).font(Ink.card).multilineTextAlignment(.leading)
+                Spacer()
+                Capsule().fill(LinearGradient(colors:on ? [Ink.cyan,Ink.gold]:[.white.opacity(0.22),.white.opacity(0.14)],startPoint:.leading,endPoint:.trailing))
+                    .frame(width:42,height:24)
+                    .overlay { Circle().fill(.white).padding(2.5).shadow(radius:2,y:1).offset(x:on ? 9:-9) }
+                    .shadow(color:on ? Ink.cyan.opacity(0.46):.clear,radius:7)
+            }.padding(11).background(on ? Ink.cyan.opacity(0.10):.clear).pane(16)
+        }.buttonStyle(.plain).accessibilityValue(on ? "开启":"关闭")
+    }
+}
+
+struct TitleLogo: View {
+    let movie: Movie
+    @State private var logo: UIImage?
+    var body: some View {
+        Group {
+            if let logo { Image(uiImage:logo).resizable().scaledToFit().frame(maxWidth:236,maxHeight:66) }
+            else { Text(movie.title).font(Ink.hero).lineLimit(2).minimumScaleFactor(0.65) }
+        }.shadow(radius:10).task(id:movie.logo_url) {
+            logo = nil
+            guard let raw = movie.logo_url,let url = URL(string:raw),url.scheme == "https" else { return }
+            let result = try? await ArtworkCache.shared.fetch(url,[:],raw,660)
+            if !Task.isCancelled { logo = result }
+        }
+    }
 }

@@ -64,10 +64,16 @@ struct SubtitleService {
         let mime = mediaType.trimmingCharacters(in:.whitespaces).lowercased()
         guard !declared.contains("\r"), !declared.contains("\n"),
               (types+["text/plain","application/octet-stream"]).contains(mime),
-              !reply.data.isEmpty, !reply.data.contains(0), let text = String(data:reply.data,encoding:.utf8)
-        else { throw PrismError.malformed }
+              !reply.data.isEmpty else { throw PrismError.malformed }
+        try Self.validate(reply.data,ext:item.ext)
+        try Task.checkCancellation()
+        return try SubtitleFile(bytes:reply.data,ext:item.ext,directory:directory)
+    }
+    static func validate(_ bytes: Data,ext: String) throws {
+        guard ["ass","srt"].contains(ext), !bytes.isEmpty, bytes.count <= limit,
+              !bytes.contains(0), let text = String(data:bytes,encoding:.utf8) else { throw PrismError.malformed }
         let body = text.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{feff}")))
-        if item.ext == "ass" {
+        if ext == "ass" {
             let lower = body.lowercased()
             guard lower.hasPrefix("[script info]"), lower.contains("[events]"), lower.contains("dialogue:"),
                   !lower.contains("[fonts]"), !lower.contains("[graphics]") else { throw PrismError.malformed }
@@ -79,7 +85,5 @@ struct SubtitleService {
             guard timing.firstMatch(in:head,range:NSRange(head.startIndex...,in:head)) != nil
             else { throw PrismError.malformed }
         }
-        try Task.checkCancellation()
-        return try SubtitleFile(bytes:reply.data,ext:item.ext,directory:directory)
     }
 }

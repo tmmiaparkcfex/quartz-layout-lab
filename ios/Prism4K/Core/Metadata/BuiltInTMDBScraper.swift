@@ -1,0 +1,122 @@
+import Foundation
+
+struct ReleaseName {
+    let media: MediaKey
+    let tags: [String]
+    init(_ filename: String) {
+        let leaf = (filename as NSString).lastPathComponent
+        let name = VideoChoice.supports(leaf) || leaf.lowercased().hasSuffix(".m3u8") ?
+            (leaf as NSString).deletingPathExtension : leaf
+        let picks = [#"2160p|1080p|720p|4k|uhd"#,#"HDR10\+?|HDR|Dolby[ .-]?Vision|\bDV\b"#,
+                     #"Atmos|DTS(?:-HD)?|TrueHD|AAC"#]
+        tags = picks.compactMap { name.capture($0) }
+        let season = name.capture(#"S(\d{1,3})[ ._-]*E\d+|第(\d+)季"#,1) ?? name.capture(#"第(\d+)季"#,1)
+        let ep = name.capture(#"(?:S\d{1,3}[ ._-]*)?E(?:P)?(\d{1,4})(?!\d)"#,1) ?? name.capture(#"第(\d+)集"#,1)
+        let year = name.capture(#"(?<=\D)((?:19|20)\d{2})(?!\d)"#,1)
+        let markers = [season.map { _ in #"S\d{1,3}[ ._-]*E\d+|第\d+季"# },
+                       ep.map { _ in #"E(?:P)?\d{1,4}|第\d+集"# },year].compactMap { $0 } +
+                       picks + [#"Blu[ .-]?Ray|WEB[ .-]?DL|Remux|[HX]\.?26[45]"#]
+        let title = name.replacingPattern(#"^\[[^\]]+\]\s*"#)
+            .replacingPattern("(?:"+markers.joined(separator:"|")+").*$")
+            .replacingPattern(#"[._\s]+"#,with:" ").trimmingCharacters(in:CharacterSet(charactersIn:" -([（【"))
+        media = MediaKey(title:String((title.isEmpty ? name:title).prefix(150)),year:year.flatMap(Int.init),
+                         season:season.flatMap(Int.init) ?? (ep == nil ? nil:1),episode:ep.flatMap(Int.init))
+    }
+}
+
+struct BuiltInTMDBScraper {
+    let key: String
+    var http = EngineHTTP()
+    var cache = EngineCache()
+    private func fetch(_ path: String,_ q: [String:String] = [:]) async throws -> ObjectMap {
+        guard !key.isEmpty else { throw PrismError.configuration }
+        return try await http.json("https://api.themoviedb.org/3/"+path,
+            q.merging(["api_key":key,"language":"zh-CN"]) { _,v in v })
+    }
+    private func image(_ path: String,_ size: String) -> String? {
+        guard path.capture(#"^/[a-z0-9_-]+\.(?:jpg|png|webp)$"#) != nil else { return nil }
+        return "https://image.tmdb.org/t/p/"+size+path
+    }
+    func card(_ r: ObjectMap,type: String) -> Movie? {
+        let title = r.str("title","name")
+        guard let id = Int(r.str("id")), id > 0, !title.isEmpty, ["movie","tv"].contains(type) else { return nil }
+        var m = Movie(tmdb_id:id,media_type:type,title:title)
+        m.original_title = r.str("original_title","original_name")
+        m.year = Int(r.str("release_date","first_air_date").prefix(4))
+        m.rating = Double(r.str("vote_average"))
+        m.overview = r.str("overview")
+        m.genres = r.rows("genres").map { $0.str("name") }
+        m.poster_url = image(r.str("poster_path"),"w780")
+        m.backdrop_url = image(r.str("backdrop_path"),"w1280")
+        return m
+    }
+    func search(_ term: String) async throws -> [Movie] {
+        let rows = try await fetch("search/multi",["query":term,"include_adult":"false"]).rows("results")
+        return rows.compactMap { card($0,type:$0.str("media_type")) }
+    }
+    func scrape(_ media: MediaKey) async throws -> Movie {
+        let path = "MetadataCache/"+media.slot+".json"
+        if let hit: Movie = cache.load(path) { return hit }
+        guard !media.title.isEmpty else { throw PrismError.empty }
+        let matches = try await search(media.title)
+        guard let found = matches.first(where: { m in
+            let names = [m.title,m.original_title ?? ""].map(\.normalizedTitle)
+            return names.contains(media.title.normalizedTitle) && (!media.series || m.media_type == "tv") &&
+                (media.year == nil || m.year == media.year)
+        }) else { throw PrismError.empty }
+        let full = try await detail(found,season:media.season ?? 1)
+        cache.save(full,path)
+        return full
+    }
+    func detail(_ item: Movie,season: Int = 1) async throws -> Movie {
+        guard item.tmdb_id > 0, ["tv","movie"].contains(item.media_type) else { throw PrismError.denied }
+        let base = "\(item.media_type)/\(item.tmdb_id)"
+        let path = "MetadataCache/\(item.media_type)-\(item.tmdb_id)-\(season).json"
+        if let hit: Movie = cache.load(path) { return hit }
+        let r = try await fetch(base,["append_to_response":"images,credits,recommendations","include_image_language":"zh,en,null"])
+        guard var m = card(r,type:item.media_type), m.tmdb_id == item.tmdb_id else { throw PrismError.malformed }
+        let logos = r.mapAt("images").rows("logos")
+        for lang in ["zh","en",""] {
+            if let logo = logos.first(where:{ $0.str("iso_639_1") == lang }),
+               let url = image(logo.str("file_path"),"w500") { m.logo_url = url; break }
+        }
+        let credits = r.mapAt("credits")
+        let directors = credits.rows("crew").filter { $0.str("job") == "Director" }
+        m.cast = (directors + credits.rows("cast")).prefix(24).map {
+            ActorCredit(name:$0.str("name"),profile_url:image($0.str("profile_path"),"w185"),character:$0.str("character","job"))
+        }
+        m.recommendations = r.mapAt("recommendations").rows("results").compactMap { card($0,type:item.media_type) }
+        if item.media_type == "tv" {
+            let result = try await fetch(base+"/season/\(season)")
+            let episodes = result.rows("episodes").compactMap { row -> Episode? in
+                guard let n = Int(row.str("episode_number")) else { return nil }
+                return Episode(episode_number:n,name:row.str("name"),overview:row.str("overview"),
+                               still_url:image(row.str("still_path"),"w780"))
+            }
+            var numbers = r.rows("seasons").compactMap { Int($0.str("season_number")) }.filter { $0 > 0 }
+            if !numbers.contains(season) { numbers.append(season) }
+            m.seasons = numbers.sorted().map { Season(season_number:$0,episodes:$0 == season ? episodes:[]) }
+        }
+        cache.save(m,path)
+        return m
+    }
+
+    static let collections = [
+        ("正在热映","movie/now_playing",""),("高分精选","movie/top_rated",""),
+        ("热门剧集","tv/popular",""),("动画","discover/movie","16"),("纪录片","discover/movie","99")
+    ]
+    func collection(_ index: Int) async -> Shelf? {
+        let (title,path,genre) = Self.collections[index]
+        let location = "MetadataCache/shelf-\(index).json"
+        let fallback: [Movie]? = cache.load(location)
+        let stamp = try? cache.url(location).resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate
+        var items = fallback ?? []
+        if items.isEmpty || (stamp?.timeIntervalSinceNow ?? -.infinity) < -86400 {
+            if let data = try? await fetch(path,genre.isEmpty ? [:] : ["with_genres":genre]) {
+                let results = data.rows("results").compactMap { card($0,type:path.hasPrefix("tv/") ? "tv":"movie") }
+                if !results.isEmpty { items = results; cache.save(items,location) }
+            }
+        }
+        return items.isEmpty ? nil : Shelf(id:"tmdb-\(index)",title:title,items:items)
+    }
+}
