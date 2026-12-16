@@ -57,7 +57,12 @@ struct SubtitleService {
         let request = try api.request("subtitles/\(item.id)/download")
         let reply = try await transport.send(request,limit:Self.limit)
         let types = item.ext == "ass" ? ["text/x-ssa","text/x-ass","application/x-ass"] : ["application/x-subrip","text/srt"]
-        guard reply.code == 200, let mime = reply.response.mimeType?.lowercased(),
+        // Validate the declared HTTP media type, not a platform-inferred MIME type.
+        guard reply.code == 200, let declared = reply.response.value(forHTTPHeaderField:"Content-Type"),
+              let mediaType = declared.split(separator:";",maxSplits:1,omittingEmptySubsequences:false).first
+        else { throw PrismError.malformed }
+        let mime = mediaType.trimmingCharacters(in:.whitespaces).lowercased()
+        guard !declared.contains("\r"), !declared.contains("\n"),
               (types+["text/plain","application/octet-stream"]).contains(mime),
               !reply.data.isEmpty, !reply.data.contains(0), let text = String(data:reply.data,encoding:.utf8)
         else { throw PrismError.malformed }
@@ -67,9 +72,12 @@ struct SubtitleService {
             guard lower.hasPrefix("[script info]"), lower.contains("[events]"), lower.contains("dialogue:"),
                   !lower.contains("[fonts]"), !lower.contains("[graphics]") else { throw PrismError.malformed }
         } else {
-            let head = String(body.prefix(160))
-            guard head.range(of:#"^(?:[0-9]+[ \t]*\r?\n)?[0-9]{1,3}:[0-9]{2}:[0-9]{2}[,.][0-9]{3}\s+-->\s+[0-9]{1,3}:[0-9]{2}:[0-9]{2}[,.][0-9]{3}"#,
-                             options:.regularExpression) != nil else { throw PrismError.malformed }
+            // Normalize only the bounded validation prefix. Preserve the original bytes for mpv.
+            let head = String(body.prefix(160)).replacingOccurrences(of:"\r\n",with:"\n")
+            let timing = try NSRegularExpression(pattern:
+                #"^(?:[0-9]+[ \t]*\n)?[0-9]{1,3}:[0-9]{2}:[0-9]{2}[,.][0-9]{3}\s+-->\s+[0-9]{1,3}:[0-9]{2}:[0-9]{2}[,.][0-9]{3}"#)
+            guard timing.firstMatch(in:head,range:NSRange(head.startIndex...,in:head)) != nil
+            else { throw PrismError.malformed }
         }
         try Task.checkCancellation()
         return try SubtitleFile(bytes:reply.data,ext:item.ext,directory:directory)

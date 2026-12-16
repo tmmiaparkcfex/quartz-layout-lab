@@ -337,4 +337,22 @@ final class Stage3Tests: XCTestCase {
         XCTAssertEqual(track.path.pathExtension,"srt")
         XCTAssertThrowsError(try track.select { _ in false })
     }
+    func testSRTDeclaredTypeAndCueHeader() async throws {
+        let client = SubtitleService(api:service,transport:mock)
+        let row = CloudSubtitle(subtitle_id:sub.id,title:"",language:"zh",format:"srt",
+                                provider:"test",download_url:sub.download_url,is_bilingual:false)
+        let timing = "00:00:03,000 --> 00:00:04,000"
+        for newline in ["\n","\r\n"] {
+            let body = ["1",timing,"字幕"].joined(separator:newline)
+            MockHTTP.reply = { _ in Stub(body,["Content-Type":"Application/X-SubRip; charset=UTF-8"]) }
+            let file = try await client.download(row)
+            XCTAssertEqual(try Data(contentsOf:file.path),Data(body.utf8))
+        }
+        let srt = ["Content-Type":"application/x-subrip"]
+        for stub in [Stub(timing), Stub(timing,["Content-Type":"text/html"]),
+                     Stub("1\r\n00:00:03,000 --> invalid",srt), Stub(timing + "\0",srt)] {
+            MockHTTP.reply = { _ in stub }
+            await fails { try await client.download(row) }
+        }
+    }
 }
