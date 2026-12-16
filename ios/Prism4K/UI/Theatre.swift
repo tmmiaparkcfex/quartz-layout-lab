@@ -95,7 +95,7 @@ private struct GravityCore: View {
                 Circle().trim(from:0.56,to:0.94).stroke(Ink.rim,lineWidth:1.2)
                     .frame(width:252,height:252).shadow(color:Ink.cyan,radius:6)
                     .scaleEffect(open ? 1:0.18).opacity(open ? 1:0).allowsHitTesting(false)
-                ForEach(0..<4,id:\.self) { i in
+                ForEach(open ? 0..<4:0..<0,id:\.self) { i in
                     let p = NavigationOrbit.stars[i]
                     Button { go(i) } label: {
                         Image(systemName:icons[i]).font(.system(size:20)).iconButton(52)
@@ -104,12 +104,12 @@ private struct GravityCore: View {
                                 Text(NavigationOrbit.titles[i]).font(.caption2.bold()).shadow(radius:4).offset(y:18)
                             }
                     }.shadow(color:Ink.cyan.opacity(chosen == i ? 0.95:0.2),radius:12)
-                        .scaleEffect(open ? (chosen == i ? 1.13:1):0.2)
-                        .opacity(open ? 1:0)
-                        .offset(x:open ? CGFloat(p.0):0,y:open ? CGFloat(p.1):0)
-                        .animation(spring.delay(open ? Double(i)*0.04:0),value:open)
+                        .scaleEffect(chosen == i ? 1.13:1)
+                        .offset(x:CGFloat(p.0),y:CGFloat(p.1))
+                        .transition(.offset(x:-CGFloat(p.0),y:-CGFloat(p.1))
+                            .combined(with:.scale(scale:0.2)).combined(with:.opacity)
+                            .animation(spring.delay(Double(i)*0.04)))
                         .accessibilityLabel(NavigationOrbit.titles[i]).accessibilityIdentifier("star\(i)")
-                        .allowsHitTesting(open).accessibilityHidden(!open)
                 }
                 ZStack {
                     Image(systemName:icons[app.tab]).opacity(open ? 0:1).scaleEffect(open ? 0.74:1)
