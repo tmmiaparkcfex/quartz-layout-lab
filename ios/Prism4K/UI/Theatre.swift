@@ -255,6 +255,22 @@ private struct ContinueRail: View {
     var items: [Movie] {
         app.catalogue.filter { m in app.history.keys.contains { $0.hasPrefix(m.id+":") } }
     }
+    private func card(for movie: Movie) -> some View {
+        let prefix = movie.id + ":"
+        let entries = app.history.filter { $0.key.hasPrefix(prefix) }
+        let latest: History? = entries.values.max { $0.date < $1.date }
+        let remaining = (latest?.total ?? 0) - (latest?.time ?? 0)
+        let minutes = Int(max(0, remaining) / 60)
+        return Button { app.play(movie) } label: {
+            Artwork(movie:movie,wide:true).frame(width:240,height:135)
+                .overlay(alignment:.bottom) {
+                    VStack(spacing:8) {
+                        Text("\(movie.title) · 剩余 \(minutes) 分钟").font(Ink.card).lineLimit(1)
+                        LineProgress(fraction:latest?.fraction ?? 0)
+                    }.padding(10).background(.black.opacity(0.48))
+                }.continuous(18)
+        }
+    }
     var body: some View {
         if !items.isEmpty {
             VStack(alignment:.leading,spacing:12) {
@@ -264,18 +280,9 @@ private struct ContinueRail: View {
                     Button("全部  ›") { app.expanded = Shelf(id:"history",title:"继续观看",items:items) }.font(Ink.card)
                 }.padding(.horizontal,20)
                 ScrollView(.horizontal) {
-                    LazyHStack(spacing:12) { ForEach(items) { m in
-                        let h = app.history.filter { $0.key.hasPrefix(m.id+":") }.values.max(by:{ $0.date < $1.date })
-                        Button { app.play(m) } label: {
-                            Artwork(movie:m,wide:true).frame(width:240,height:135)
-                                .overlay(alignment:.bottom) {
-                                    VStack(spacing:8) {
-                                        Text("\(m.title) · 剩余 \(Int(max(0,(h?.total ?? 0)-(h?.time ?? 0))/60)) 分钟").font(Ink.card).lineLimit(1)
-                                        LineProgress(fraction:h?.fraction ?? 0)
-                                    }.padding(10).background(.black.opacity(0.48))
-                                }.continuous(18)
-                        }
-                    } }.padding(.horizontal,20)
+                    LazyHStack(spacing:12) {
+                        ForEach(items) { movie in card(for:movie) }
+                    }.padding(.horizontal,20)
                 }.scrollIndicators(.hidden)
             }
         }
