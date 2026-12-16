@@ -124,6 +124,12 @@ final class V31Tests: XCTestCase {
         XCTAssertEqual(iq.first?.timeSec,302.5)
         XCTAssertEqual(iq.first?.mode,.bottom)
         XCTAssertEqual(iq.first?.colorRGB,0x005599)
+        #if canImport(Compression)
+        let packed = try XCTUnwrap(Data(base64Encoded:"eJxNzUsKgDAMRdEdmVLoQHhk7twN+KlYqInYiNtXEcXhgQsXYyfLzuj3nKM1MimjzHq0aYnsqwD6hEHFohhbLAZ6hVVLsqTC3jnQpyvPurFzIdT1nd8C/Uf0zE9n+i8G"))
+        let unpacked = CommentXML.read(packed,offset:300)
+        XCTAssertEqual(unpacked.first?.timeSec,302.5)
+        XCTAssertEqual(unpacked.first?.colorRGB,0x005599)
+        #endif
         let qq: ObjectMap = ["barrage_list":[["time_offset":"2550","content":"你好","content_style":##"{"position":2,"gradient_colors":["#FF4D6D","#ffffff"]}"##]]]
         let row = Comment.tencent(qq).first
         XCTAssertEqual(row?.colorRGB,0xff4d6d)
@@ -169,6 +175,26 @@ final class V31Tests: XCTestCase {
         MockHTTP.reply = { _ in XCTFail("unexpected request"); throw PrismError.denied }
         let offline = await client.load(media)
         XCTAssertEqual(rows,offline)
+    }
+    func testOfficialFallbackAndSegmentLoad() async throws {
+        let engine = BuiltInDanmakuEngine(http:http,cache:cache)
+        MockHTTP.reply = { req in
+            guard let url = req.url else { throw PrismError.denied }
+            switch url.path {
+            case "/trpc.videosearch.mobile_search.HttpMobileRecall/MbSearchHttp":
+                let q = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first { $0.name == "query" }?.value
+                guard q == "三体 电视剧" else { return Stub("{}") }
+                return Stub(#"{"data":{"normalList":{"itemList":[{"doc":{"dataType":2},"videoInfo":{"title":"<em>三体</em>","year":2023,"typeName":"电视剧","episodeSites":[{"enName":"qq","episodeInfoList":[{"title":"1","duration":"2564","id":"x1234567890"}]}]}}]}}}"#)
+            case "/barrage/base/x1234567890":
+                return Stub(#"{"segment_index":{"0":{"segment_start":0,"segment_name":"first"}}}"#)
+            case "/barrage/segment/x1234567890/first":
+                return Stub(#"{"barrage_list":[{"content":"test","time_offset":"17000"}]}"#)
+            default: return Stub("{}")
+            }
+        }
+        let result = await engine.load(MediaKey(title:"三体",year:2023,season:1,episode:1))
+        XCTAssertEqual(result.first?.source,"腾讯")
+        XCTAssertEqual(result.first?.timeSec,17)
     }
     func testClockScrubCollisionAndPause() {
         let rows = [Comment(0,"scroll",0xFFFF00,"one","test")!,Comment(0.05,"scroll",0xFFFFFF,"two","test")!,

@@ -101,20 +101,39 @@ struct BuiltInDanmakuEngine {
     private func tencent(_ m: MediaKey) async throws -> [Comment] {
         let url = "https://pbaccess.video.qq.com/trpc.videosearch.mobile_search.HttpMobileRecall/MbSearchHttp"
         let h = ["Referer":"https://v.qq.com/"]
-        let info = try await http.json(url,["query":m.title,"pageNo":"1","pageSize":"10"],headers:h)
-        guard let vid = vid(info,m) else { return [] }
+        var match: String?
+        let queries = m.series ? [m.title,m.title+" 电视剧",m.title+" 动漫"] : [m.title]
+        for query in queries {
+            try Task.checkCancellation()
+            let info = try await http.json(url,["query":query,"pageNo":"1","pageSize":"10"],headers:h)
+            match = vid(info,m)
+            if match != nil { break }
+        }
+        guard let vid = match else { return [] }
         let base = "https://dm.video.qq.com/barrage/"
         let index = try await http.json(base+"base/"+vid,headers:h)
         let rows = index.rows("segment_index") + index.mapAt("segment_index").values.compactMap { $0 as? ObjectMap }
         let names = rows.sorted { (Double($0.str("segment_start")) ?? 0) < (Double($1.str("segment_start")) ?? 0) }
             .map { $0.str("segment_name") } + (index["segment_index"] as? [String] ?? [])
-        var out = [Comment]()
-        for name in names.prefix(96) where name.capture(#"^[a-z0-9_.-]{1,128}$"#) != nil && !name.contains("..") {
-            try Task.checkCancellation()
-            if let data = try? await http.json(base+"segment/\(vid)/"+name,headers:h) { out += Comment.tencent(data) }
-            if out.count >= 30000 { break }
+        let valid = names.filter { $0.capture(#"^[a-z0-9_.-]{1,128}$"#) != nil && !$0.contains("..") }
+        return await sampled(Array(valid.prefix(600))) { name in
+            let data = try await http.json(base+"segment/\(vid)/"+name,headers:h)
+            return Comment.tencent(data)
         }
-        return out
+    }
+    // Bound mobile prefetch cost and sample the whole runtime, as Stage 4.2
+    // does. Never present the sampled row count as an entire platform count.
+    private func sampled<T>(_ parts: [T],fetch: @escaping (T) async throws -> [Comment]) async -> [Comment] {
+        await withTaskGroup(of:[Comment].self) { group in
+            let limit = min(6,parts.count)
+            for n in 0..<limit {
+                let index = n*(parts.count-1)/max(1,limit-1)
+                group.addTask { (try? await fetch(parts[index])) ?? [] }
+            }
+            var result = [Comment]()
+            for await rows in group { result += rows.prefix(5000) }
+            return result
+        }
     }
     func iqiyiID(_ data: ObjectMap,_ m: MediaKey) -> (String,Int)? {
         for row in data.mapAt("data").rows("templates") {
@@ -138,14 +157,10 @@ struct BuiltInDanmakuEngine {
         let h = ["Referer":"https://www.iqiyi.com/"]
         let data = try await http.json("https://mesh.if.iqiyi.com/portal/lw/search/homePageV3",["key":m.title],headers:h)
         guard let (id,count) = iqiyiID(data,m) else { return [] }
-        var out = [Comment]()
-        for n in 1...min(count,48) {
-            try Task.checkCancellation()
+        return await sampled(Array(1...count)) { n in
             let url = "https://cmts.iqiyi.com/bullet/\(id.suffix(4).prefix(2))/\(id.suffix(2))/\(id)_300_\(n).z"
-            if let bytes = try? await http.bytes(url,headers:h) { out += CommentXML.read(bytes,offset:Double(n-1)*300) }
-            if out.count >= 30000 { break }
+            return CommentXML.read(try await http.bytes(url,headers:h),offset:Double(n-1)*300)
         }
-        return out
     }
     private func aggregate(_ m: MediaKey) async throws -> [Comment] {
         guard !custom.isEmpty, let base = BuiltInTVBoxImporter.webURL(custom), base.query == nil else { return [] }

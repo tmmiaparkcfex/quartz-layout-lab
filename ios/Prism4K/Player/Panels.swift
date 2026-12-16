@@ -13,7 +13,7 @@ struct Tuning {
     var sharp = false
     var deband = false
     var anime = false
-    var fit = 0
+    var fit = 2
 }
 
 struct ControlPanel: View {

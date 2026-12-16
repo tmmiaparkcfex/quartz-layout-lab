@@ -115,7 +115,7 @@ struct Detail: View {
             }.padding(.horizontal,20).padding(.top,8)
         }.task(id:focus.key) {
             let original = focus.movie
-            if original.localID == nil {
+            if original.localID == nil && (original.cast == nil || original.overview == nil || app.backend != nil) {
                 if let server = try? await app.backend?.detail(original) { full = server }
                 else if let detail = try? await app.scraper.detail(original) { full = detail }
             } else { season = original.fileSeason }

@@ -177,14 +177,14 @@ struct FilmSurface: UIViewRepresentable {
     func startSample() {
         guard let p = simulatorPlayer, session == nil else { return }
         route = "本地演示"
-        let texts = ["风的声音","这一幕好美","本地演示 · 彩色弹幕","光影之间","留意远处的山","细节真好"]
+        let texts = ["风的声音","这一幕好美","本地演示 · 彩色弹幕","光影之间","留意远处的山","细节真好","喜欢这段配乐","又来看一次","这段光线很自然","旅途刚刚开始","原来在这里","看窗外"]
         let colors = [0xFFD166,0x64D2FF,0xFF75AB,0x76F7C0,0xDD99FF,0xFFFFFF]
         var sampleRows = [Comment]()
         for i in 0..<210 {
             let index = i % texts.count
             let mode: String = i.isMultiple(of:13) ? "top" : (i.isMultiple(of:11) ? "bottom":"scroll")
-            let instant: Double = Double(i) * 0.35
-            if let c = Comment(instant,mode,colors[index],texts[index],"本地演示") { sampleRows.append(c) }
+            let instant: Double = Double(i) * 0.55
+            if let c = Comment(instant,mode,colors[i % colors.count],texts[index],"本地演示") { sampleRows.append(c) }
         }
         comments = sampleRows
         commentsRevision = UUID()

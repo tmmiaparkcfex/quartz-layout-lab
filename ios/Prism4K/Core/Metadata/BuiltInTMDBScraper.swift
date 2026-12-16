@@ -11,7 +11,7 @@ struct ReleaseName {
                      #"Atmos|DTS(?:-HD)?|TrueHD|AAC"#]
         tags = picks.compactMap { name.capture($0) }
         let season = name.capture(#"S(\d{1,3})[ ._-]*E\d+|第(\d+)季"#,1) ?? name.capture(#"第(\d+)季"#,1)
-        let ep = name.capture(#"(?:S\d{1,3}[ ._-]*)?E(?:P)?(\d{1,4})(?!\d)"#,1) ?? name.capture(#"第(\d+)集"#,1)
+        let ep = name.capture(#"(?<![A-Za-z])(?:S\d{1,3}[ ._-]*)?E(?:P)?(\d{1,4})(?!\d)"#,1) ?? name.capture(#"第(\d+)集"#,1)
         let year = name.capture(#"(?<=\D)((?:19|20)\d{2})(?!\d)"#,1)
         let markers = [season.map { _ in #"S\d{1,3}[ ._-]*E\d+|第\d+季"# },
                        ep.map { _ in #"E(?:P)?\d{1,4}|第\d+集"# },year].compactMap { $0 } +

@@ -99,7 +99,7 @@ struct EngineHTTP {
 enum NavigationOrbit {
     static let titles = ["首页","片库","搜索","我的"]
     static let stars = [(-114,-42),(-44,-110),(44,-110),(114,-42)]
-    static let petals = [(-8,-143),(-62,-131),(-109,-97),(-138,-50),(-148,4)]
+    static let petals = [(-10,-166),(-64,-154),(-111,-126),(-146,-85),(-164,-33)]
     static func direction(x: Double,y: Double) -> Int? {
         guard hypot(x,y) > 16 else { return nil }
         if -y >= abs(x) { return 2 }

@@ -19,6 +19,25 @@ struct DanmakuOverlayView: UIViewRepresentable {
     static func dismantleUIView(_ view: CommentCanvas,coordinator: ()) { view.stop() }
 }
 
+/// A separate fill pass prevents the black stroke from crossing overlapping
+/// CJK contours. UIKit caches the label backing store between position updates.
+private final class OutlinedText: UILabel {
+    override func drawText(in rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        ctx.saveGState()
+        let color = textColor
+        ctx.setLineWidth(2.1)
+        ctx.setLineJoin(.round)
+        ctx.setTextDrawingMode(.stroke)
+        textColor = .black
+        super.drawText(in:rect)
+        ctx.setTextDrawingMode(.fill)
+        textColor = color
+        super.drawText(in:rect)
+        ctx.restoreGState()
+    }
+}
+
 @MainActor final class CommentCanvas: UIView {
     private var clock: CADisplayLink?
     private var scheduler = CommentScheduler()
@@ -98,12 +117,11 @@ struct DanmakuOverlayView: UIViewRepresentable {
             let label: UILabel
             if let existing = sprites[c] { label = existing }
             else {
-                label = UILabel()
+                label = OutlinedText()
                 label.textAlignment = .center
-                label.attributedText = NSAttributedString(string:c.text,attributes:[
-                    .font:font,.foregroundColor:UIColor(Color(rgb:c.colorRGB)),.strokeColor:UIColor.black,
-                    .strokeWidth:-3.2
-                ])
+                label.font = font
+                label.textColor = UIColor(Color(rgb:c.colorRGB))
+                label.text = c.text
                 label.layer.shadowColor = UIColor.black.cgColor
                 label.layer.shadowOpacity = 0.86
                 label.layer.shadowRadius = 1.8

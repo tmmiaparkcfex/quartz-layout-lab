@@ -226,6 +226,8 @@ private struct HomeScreen: View {
                         .scaleEffect(drift ? 1.4:1.18).offset(x:drift ? 16:-16)
                         .saturation(1.6).blur(radius:62).opacity(0.55).ignoresSafeArea()
                         .animation(.easeInOut(duration:0.7),value:current.id).allowsHitTesting(false)
+                    LinearGradient(colors:[.clear,Ink.black.opacity(0.18),Ink.black],startPoint:.top,endPoint:.bottom)
+                        .ignoresSafeArea().allowsHitTesting(false)
                 }
                 ScrollView {
                     VStack(spacing:24) {
@@ -331,7 +333,7 @@ private struct Hero: View {
     private var card: some View {
         ZStack(alignment:.bottomLeading) {
             Artwork(movie:movie,wide:true).scaleEffect(1.12).offset(x:-x*14,y:-y*12)
-            Artwork(movie:movie).scaleEffect(1.07).offset(x:x*8,y:y*7)
+            Artwork(movie:movie,alignTop:true).scaleEffect(1.06,anchor:.top).offset(x:x*8,y:y*5-5)
                 .mask(LinearGradient(colors:[.white,.white,.white.opacity(0.75)],startPoint:.top,endPoint:.bottom))
             LinearGradient(colors:[.clear,Ink.black.opacity(0.8)],startPoint:.center,endPoint:.bottom)
             VStack(alignment:.leading,spacing:8) {

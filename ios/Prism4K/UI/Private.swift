@@ -19,7 +19,7 @@ struct Garage: View {
                 ScrollView(.horizontal) {
                     HStack(spacing:12) {
                         Button {
-                            app.openTVBox = true
+                            app.addingKind = .tvbox
                             withAnimation(Motion.stage) { app.adding = true }
                         } label: {
                             VStack(alignment:.leading,spacing:13) {
@@ -43,6 +43,18 @@ struct Garage: View {
                                 Button("移除本机连接") { app.remove(c.id) }.font(.caption).foregroundStyle(Ink.secondary)
                             }.padding(18).frame(width:210).pane()
                         }
+                        ForEach(Connection.Kind.allCases.filter { $0 != .tvbox },id:\.self) { source in
+                            Button {
+                                app.addingKind = source
+                                withAnimation(Motion.stage) { app.adding = true }
+                            } label: {
+                                VStack(alignment:.leading,spacing:13) {
+                                    Image(systemName:source.icon).font(.title2).foregroundStyle(Ink.gold)
+                                    Text(source.rawValue).font(Ink.section).lineLimit(1).minimumScaleFactor(0.65)
+                                    Label("添加来源",systemImage:"plus").font(.caption.bold()).foregroundStyle(Ink.secondary)
+                                }.frame(width:132,alignment:.leading).padding(18).pane()
+                            }
+                        }
                     }.padding(.horizontal,20)
                 }.scrollIndicators(.hidden)
                 if app.connections.isEmpty && app.wall.isEmpty {
@@ -53,7 +65,8 @@ struct Garage: View {
                             .font(Ink.card).foregroundStyle(Ink.secondary).multilineTextAlignment(.center)
                     }.frame(maxWidth:.infinity).padding(.vertical,56).pane(30).padding(.horizontal,20)
                 }
-                LazyVGrid(columns:[GridItem(.adaptive(minimum:116),spacing:12)],spacing:20) {
+                if !app.wall.isEmpty { Text("我的影片").font(Ink.section).padding(.horizontal,20) }
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:114),spacing:10)],spacing:20) {
                     ForEach(app.wall) { m in Tile(movie:m,portal:portal,key:"library"+m.id) }
                 }.padding(.horizontal,20)
             }.padding(.top,20).padding(.bottom,108)
@@ -109,7 +122,7 @@ struct AddSource: View {
                 if !status.isEmpty { Text(status).font(Ink.card).foregroundStyle(Ink.secondary) }
             }.padding(20).pane(30,heavy:true).padding(12).transition(.move(edge:.bottom))
         }.onAppear {
-            if app.openTVBox { kind = .tvbox; entry = Connection(kind:.tvbox); app.openTVBox = false }
+            if let initial = app.addingKind { kind = initial; entry = Connection(kind:initial); app.addingKind = nil }
         }.fileImporter(isPresented:$picking,allowedContentTypes:folder ? [.folder]:[.data]) { result in
             do {
                 let url = try result.get()

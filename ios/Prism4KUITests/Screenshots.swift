@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 final class Screenshots: XCTestCase {
     @MainActor func testSixPages() throws {
@@ -16,7 +17,19 @@ final class Screenshots: XCTestCase {
         }
         func shot(_ name: String) {
             Thread.sleep(forTimeInterval:1.2)
-            let data = XCUIScreen.main.screenshot().pngRepresentation
+            let capture = XCUIScreen.main.screenshot()
+            let data: Data
+            if capture.image.imageOrientation == .up {
+                data = capture.pngRepresentation
+            } else {
+                // iOS 18 stores landscape XCUIScreen PNGs as portrait with EXIF
+                // orientation 8. Flatten orientation only, preserving native pixels.
+                let image = capture.image
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = image.scale
+                let renderer = UIGraphicsImageRenderer(size:image.size,format:format)
+                data = renderer.pngData { _ in image.draw(at:.zero) }
+            }
             XCTAssertGreaterThan(data.count,50000)
             let file = XCTAttachment(data:data,uniformTypeIdentifier:"public.png")
             file.name = "Prism-"+name+".png"

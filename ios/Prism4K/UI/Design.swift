@@ -184,6 +184,7 @@ struct Artwork: View {
     var wide = false
     var overrideURL: String?
     var aura = false
+    var alignTop = false
     @State private var image: UIImage?
     @State private var colors = [Color]()
     private var link: String { overrideURL ?? (wide ? movie.backdrop_url : movie.poster_url) ?? movie.poster_url ?? movie.backdrop_url ?? "" }
@@ -193,7 +194,7 @@ struct Artwork: View {
             ZStack {
                 Ink.pad
                 if let image {
-                    Image(uiImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped()
+                    Image(uiImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height,alignment:alignTop ? .top:.center).clipped()
                 } else {
                     RadialGradient(colors:[Ink.cyan.opacity(0.18),Ink.pad],center:.topLeading,startRadius:0,endRadius:geo.size.height)
                     VStack(spacing:12) {

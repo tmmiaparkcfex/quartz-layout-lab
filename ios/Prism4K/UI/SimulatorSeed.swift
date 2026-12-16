@@ -51,6 +51,8 @@ extension Cinema {
         var clip = Movie(tmdb_id:0,media_type:"movie",title:"Sintel · 本地演示")
         clip.localID = "snapshot-sintel"
         clip.year = 2010
+        clip.poster_url = "https://media.w3.org/2010/05/sintel/poster.png"
+        clip.backdrop_url = clip.poster_url
         clip.overview = "Blender Foundation · Sintel 官方预告片。弹幕为本地演示。"
         library[clip.id] = LibraryEntry(movie:clip,source:"test",input:.fixture(url),artHeaders:[:])
     }

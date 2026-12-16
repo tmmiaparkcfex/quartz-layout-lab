@@ -45,7 +45,7 @@ struct FocusCard {
     @Published var library = [String:LibraryEntry]()
     @Published var connections = Vault.read([Connection].self,"sources") ?? []
     @Published var online = Set<String>()
-    @Published var openTVBox = false
+    @Published var addingKind: Connection.Kind?
     @Published var adding = false
     @Published var binding = false
     @Published var drives = Drives.bound
