@@ -1,0 +1,140 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+enum Endpoint {
+    static func valid(_ url: URL) -> Bool {
+        guard let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
+              url.fragment == nil, (1...65535).contains(url.port ?? 443),
+              !host.contains("%"), !host.contains("\\") else { return false }
+        return ["https", "http"].contains(url.scheme?.lowercased() ?? "")
+    }
+
+    static func isLocal(_ url: URL) -> Bool {
+        guard valid(url), let host = url.host?.lowercased() else { return false }
+        if ["127.0.0.1","localhost","[::1]","::1"].contains(host) { return true }
+        if host.hasSuffix(".local") {
+            return host.split(separator:".",omittingEmptySubsequences:false).allSatisfy {
+                !$0.isEmpty && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+            }
+        }
+        let parts = host.split(separator:".",omittingEmptySubsequences:false)
+        let bytes = parts.compactMap { UInt8($0) }
+        guard parts.count == 4, bytes.count == 4, bytes.map(String.init).joined(separator:".") == host else { return false }
+        return bytes[0] == 10 || (bytes[0] == 172 && (16...31).contains(bytes[1])) ||
+            (bytes[0] == 192 && bytes[1] == 168)
+    }
+
+    static func sameOrigin(_ a: URL, _ b: URL) -> Bool {
+        func port(_ url: URL) -> Int { url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80) }
+        return valid(a) && valid(b) && a.scheme?.lowercased() == b.scheme?.lowercased() &&
+            a.host?.lowercased() == b.host?.lowercased() && port(a) == port(b)
+    }
+
+    static func safeID(_ id: String) -> Bool {
+        (1...160).contains(id.utf8.count) &&
+            id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+    }
+}
+
+// A single hop. No shared cookies, credentials, URL cache or implicit redirects.
+// Reject oversize responses before buffering and enforce the same cap on chunked bodies.
+struct Transport {
+    var protocols: [AnyClass]? = nil
+    struct Reply {
+        let data: Data
+        let response: HTTPURLResponse
+        var code: Int { response.statusCode }
+    }
+    func send(_ request: URLRequest, limit: Int = 1_048_576, range: Bool = false) async throws -> Reply {
+        let op = Transfer(limit, range:range)
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
+        cfg.urlCredentialStorage = nil
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.timeoutIntervalForRequest = range ? 15 : 20
+        cfg.timeoutIntervalForResource = 35
+        if let protocols { cfg.protocolClasses = protocols }
+        let session = URLSession(configuration:cfg,delegate:op,delegateQueue:nil)
+        defer { session.finishTasksAndInvalidate() }
+        let task = session.dataTask(with:request)
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { completion in
+                op.start(task, completion)
+            }
+        } onCancel: { op.cancel() }
+    }
+    func data(_ request: URLRequest, limit: Int = 1_048_576) async throws -> Data {
+        let reply = try await send(request,limit:limit)
+        guard (200..<300).contains(reply.code) else { throw PrismError.denied }
+        return reply.data
+    }
+
+    private final class Transfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        let limit: Int
+        let range: Bool
+        private var body = Data()
+        private var header: HTTPURLResponse?
+        private var rejected = false
+        private let lock = NSLock()
+        private var task: URLSessionDataTask?
+        private var cancelled = false
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let current = task
+            lock.unlock()
+            current?.cancel()
+        }
+        private var callback: CheckedContinuation<Reply,Error>?
+        init(_ cap: Int, range: Bool) { limit = cap; self.range = range }
+        func start(_ task: URLSessionDataTask, _ completion: CheckedContinuation<Reply,Error>) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !cancelled else { completion.resume(throwing:CancellationError()); return }
+            self.task = task
+            callback = completion
+            task.resume()
+        }
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            header = response
+            completionHandler(nil)
+        }
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            header = response as? HTTPURLResponse
+            let status = header?.statusCode ?? 0
+            if range && [302,307].contains(status) {
+                // Location is sufficient; never follow the URLSession-proposed request.
+                completionHandler(.cancel)
+                return
+            }
+            rejected = header == nil || response.expectedContentLength > limit ||
+                (range && (status != 206 || response.expectedContentLength <= 0))
+            completionHandler(rejected ? .cancel : .allow)
+        }
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            guard data.count <= limit-body.count else { rejected = true; dataTask.cancel(); return }
+            body.append(data)
+        }
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            lock.lock()
+            self.task = nil
+            let stopped = cancelled
+            lock.unlock()
+            defer { callback = nil }
+            if stopped { callback?.resume(throwing:CancellationError()); return }
+            if range, let header, [302,307].contains(header.statusCode) {
+                callback?.resume(returning:Reply(data:Data(),response:header))
+            } else if rejected { callback?.resume(throwing:PrismError.malformed) }
+            else if let error { callback?.resume(throwing:error) }
+            else if let header { callback?.resume(returning:Reply(data:body,response:header)) }
+            else { callback?.resume(throwing:PrismError.malformed) }
+        }
+    }
+}

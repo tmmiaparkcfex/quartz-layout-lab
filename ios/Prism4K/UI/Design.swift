@@ -1,0 +1,230 @@
+import SwiftUI
+import UIKit
+import ImageIO
+
+extension Color {
+    init(rgb: Int) {
+        self.init(.sRGB,red:Double((rgb >> 16) & 255)/255,green:Double((rgb >> 8) & 255)/255,blue:Double(rgb & 255)/255)
+    }
+}
+enum Ink {
+    static let black = Color(rgb:Tokens.black), pad = Color(rgb:Tokens.elevated)
+    static let cyan = Color(rgb:Tokens.cyan), green = Color(rgb:Tokens.green), gold = Color(rgb:Tokens.gold)
+    static let primary = Color.white.opacity(0.96), secondary = Color.white.opacity(0.64), dim = Color.white.opacity(0.38)
+    static let dark = Color(rgb:0x0E1018).opacity(0.56), heavy = Color(rgb:0x0A0C12).opacity(0.72)
+    static let rim = LinearGradient(colors:Tokens.edge.map { Color.white.opacity($0) },startPoint:.topLeading,endPoint:.bottomTrailing)
+    static let prism = LinearGradient(colors:[Color(rgb:0x64D2FF).opacity(0.35),Color(rgb:0xBF5AF2).opacity(0.35),
+                                              Color(rgb:0xFF375F).opacity(0.25)],startPoint:.leading,endPoint:.trailing)
+    static let hero = Font.system(size:30,weight:.bold)
+    static let section = Font.system(size:20,weight:.bold)
+    static let card = Font.system(size:14,weight:.semibold)
+    static let badge = Font.system(size:10,weight:.bold,design:.rounded)
+    static let mono = Font.system(size:12,weight:.medium,design:.monospaced).monospacedDigit()
+}
+enum Motion: Int {
+    case snappyPop, cinemaStage, liquidMorph, magneticTick, celebrate
+    var animation: Animation {
+        let p = Tokens.springs[rawValue]
+        return .spring(response:p.0,dampingFraction:p.1)
+    }
+    static let pop = snappyPop.animation, stage = cinemaStage.animation, liquid = liquidMorph.animation
+    static let tick = magneticTick.animation, success = celebrate.animation
+    @MainActor func fire() {
+        switch self {
+        case .snappyPop: UIImpactFeedbackGenerator(style:.light).impactOccurred()
+        case .cinemaStage: UIImpactFeedbackGenerator(style:.medium).impactOccurred()
+        case .liquidMorph: UIImpactFeedbackGenerator(style:.soft).impactOccurred()
+        case .magneticTick: UISelectionFeedbackGenerator().selectionChanged()
+        case .celebrate: UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
+    }
+}
+
+extension View {
+    func glass<S: InsettableShape>(_ shape: S,heavy: Bool = false) -> some View {
+        self.background {
+            shape.fill(heavy ? Material.regular : Material.ultraThin)
+                .overlay(shape.fill(heavy ? Ink.heavy : Ink.dark))
+        }
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Ink.rim,lineWidth:Tokens.highlight).allowsHitTesting(false))
+    }
+    func pane(_ r: CGFloat = 24,heavy: Bool = false) -> some View { glass(RoundedRectangle(cornerRadius:r,style:.continuous),heavy:heavy) }
+    func bubble() -> some View { glass(Capsule()) }
+    func cta() -> some View {
+        self.font(.system(size:16,weight:.bold)).foregroundStyle(Ink.black).frame(maxWidth:.infinity).frame(height:50)
+            .background(.white,in:Capsule()).overlay(Capsule().strokeBorder(Ink.rim,lineWidth:0.5))
+    }
+    func iconButton(_ n: CGFloat = 38) -> some View { frame(width:n,height:n).bubble() }
+    func rise(_ i: Int,_ step: Double = 0.035) -> some View { modifier(Rise(index:i,step:step)) }
+    func shimmer() -> some View { overlay { Sweep().allowsHitTesting(false) }.clipShape(Capsule()) }
+    func continuous(_ r: CGFloat) -> some View { clipShape(RoundedRectangle(cornerRadius:r,style:.continuous)) }
+}
+struct Rise: ViewModifier {
+    let index: Int
+    let step: Double
+    @State private var raised = false
+    func body(content: Content) -> some View {
+        content.offset(y:raised ? 0:24).opacity(raised ? 1:0)
+            .onAppear { withAnimation(Motion.stage.delay(Double(index)*step)) { raised = true } }
+    }
+}
+struct Sweep: View {
+    @State private var running = false
+    var body: some View {
+        GeometryReader { geo in
+            Rectangle().fill(Ink.prism).frame(width:geo.size.width*0.65)
+                .skewed().offset(x:geo.size.width*(running ? 1.2 : -1.2))
+        }.onAppear { withAnimation(.linear(duration:1.4).repeatForever(autoreverses:false)) { running = true } }
+    }
+}
+private extension View { func skewed() -> some View { rotationEffect(.degrees(12)).scaleEffect(y:2) } }
+struct Pulse: View {
+    @State private var on = false
+    var body: some View {
+        Circle().fill(Ink.green).frame(width:7,height:7).shadow(color:Ink.green,radius:on ? 8:2).opacity(on ? 1:0.55)
+            .onAppear { withAnimation(.easeInOut(duration:1.1).repeatForever()) { on = true } }
+    }
+}
+struct Tag: View {
+    var title: String
+    var color = Ink.cyan
+    init(_ title: String,_ color: Color = Ink.cyan) { self.title = title; self.color = color }
+    var body: some View {
+        Text(title).font(Ink.badge).tracking(0.5).lineLimit(1).foregroundStyle(color)
+            .padding(.horizontal,8).frame(height:20).bubble()
+    }
+}
+struct Specs: View {
+    let movie: Movie
+    var body: some View {
+        HStack(spacing:5) {
+            if movie.localID != nil { Tag("私库 · 免验片",Ink.green) }
+            if let s = movie.best_spec {
+                if s.verified { Tag(s.resolution ?? "4K UHD") }
+                if let hdr = s.hdr, hdr != "SDR" { Tag(hdr,Ink.gold).shimmer() }
+                if let audio = s.audio { Tag(audio,Ink.primary) }
+                if (s.fps ?? 0) >= 59 { Tag("60FPS") }
+            }
+        }
+    }
+}
+struct DynamicPill: View {
+    @EnvironmentObject var app: Cinema
+    var body: some View {
+        if let notice = app.pill {
+            HStack(spacing:8) {
+                if app.working { ProgressView().controlSize(.small) }
+                else { Image(systemName:"sparkles").foregroundStyle(Ink.cyan) }
+                Text(notice).lineLimit(1).minimumScaleFactor(0.7).font(Ink.card)
+            }.padding(.horizontal,16).frame(height:36).bubble().shimmer().padding(.top,8)
+                .transition(.scale(scale:0.3,anchor:.top).combined(with:.move(edge:.top)).combined(with:.opacity))
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+private final class ArtworkCache: @unchecked Sendable {
+    static let shared = ArtworkCache()
+    let images = NSCache<NSString,UIImage>()
+    init() { images.totalCostLimit = 80*1024*1024 }
+    func fetch(_ url: URL,_ headers: [String:String],_ key: String,_ maxPixels: Int) async throws -> UIImage {
+        if let i = images.object(forKey:key as NSString) { return i }
+        guard ["https","http"].contains(url.scheme ?? ""), url.user == nil, url.password == nil else { throw PrismError.denied }
+        var req = URLRequest(url:url)
+        req.allHTTPHeaderFields = headers
+        let bytes = try await PrivateHTTP.fetch(req)
+        try Task.checkCancellation()
+        let config: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,
+                                      kCGImageSourceShouldCacheImmediately:true,kCGImageSourceThumbnailMaxPixelSize:maxPixels]
+        guard let source = CGImageSourceCreateWithData(bytes as CFData,nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(source,0,config as CFDictionary) else { throw PrismError.empty }
+        let image = UIImage(cgImage:cg)
+        images.setObject(image,forKey:key as NSString,cost:cg.bytesPerRow*cg.height)
+        return image
+    }
+    static func colors(_ image: UIImage) -> [Color] {
+        guard let cg = image.cgImage else { return [] }
+        var pixels = [UInt8](repeating:0,count:32*32*4)
+        pixels.withUnsafeMutableBytes { buf in
+            let c = CGContext(data:buf.baseAddress,width:32,height:32,bitsPerComponent:8,bytesPerRow:128,
+                              space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
+            c?.draw(cg,in:CGRect(x:0,y:0,width:32,height:32))
+        }
+        var bins = [Int:Int]()
+        for i in stride(from:0,to:pixels.count,by:4) {
+            let r = Int(pixels[i]), g = Int(pixels[i+1]), b = Int(pixels[i+2])
+            let weight = max(r,g,b)-min(r,g,b)
+            if weight > 45 { bins[((r & 224)<<16) | ((g & 224)<<8) | (b & 224),default:0] += weight }
+        }
+        return bins.sorted { $0.value > $1.value }.prefix(2).map { Color(rgb:$0.key) }
+    }
+}
+struct Artwork: View {
+    @EnvironmentObject var app: Cinema
+    var movie: Movie
+    var wide = false
+    var overrideURL: String?
+    var aura = false
+    @State private var image: UIImage?
+    @State private var colors = [Color]()
+    private var link: String { overrideURL ?? (wide ? movie.backdrop_url : movie.poster_url) ?? movie.poster_url ?? movie.backdrop_url ?? "" }
+    private var key: String { movie.id+link+(wide ? "wide":"small") }
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Ink.pad
+                if let image {
+                    Image(uiImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped()
+                } else {
+                    RadialGradient(colors:[Ink.cyan.opacity(0.18),Ink.pad],center:.topLeading,startRadius:0,endRadius:geo.size.height)
+                    VStack(spacing:12) {
+                        Image(systemName:"triangle").font(.system(size:30,weight:.thin))
+                        Text(movie.title).font(Ink.card).multilineTextAlignment(.center).lineLimit(3)
+                    }.foregroundStyle(Ink.secondary).padding(12)
+                }
+            }.frame(width:geo.size.width,height:geo.size.height).clipped()
+            if aura {
+                HStack(spacing:0) {
+                    ForEach(0..<min(2,colors.count),id:\.self) { i in
+                        RadialGradient(colors:[colors[i],.clear],center:.center,startRadius:2,endRadius:geo.size.width*0.6)
+                    }
+                }.frame(height:geo.size.height*0.8).offset(y:geo.size.height*0.52)
+                    .blur(radius:Tokens.auraBlur).opacity(0.38).allowsHitTesting(false)
+            }
+        }
+        .task(id:key) {
+            image = nil
+            colors = (movie.aura_colors ?? []).compactMap { Int($0.trimmingCharacters(in:CharacterSet(charactersIn:"#")),radix:16).map { Color(rgb:$0) } }
+            guard let url = URL(string:link), url.scheme == "https" || URL(string:app.api.base)?.sameOrigin(url) == true else { return }
+            var headers = [String:String]()
+            if let entry = app.library[movie.id], link == entry.movie.poster_url { headers = entry.artHeaders }
+            guard let pic = try? await ArtworkCache.shared.fetch(url,headers,key,wide ? 1600:600), !Task.isCancelled else { return }
+            image = pic
+            if aura && colors.count < 2 { colors = ArtworkCache.colors(pic) }
+        }
+    }
+}
+struct Switcher: View {
+    let choices: [String]
+    @Binding var index: Int
+    @Namespace private var ns
+    var body: some View {
+        HStack(spacing:2) {
+            ForEach(choices.indices,id:\.self) { i in
+                Button {
+                    Motion.magneticTick.fire()
+                    withAnimation(Motion.tick) { index = i }
+                } label: {
+                    Text(choices[i]).font(.system(size:12,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                        .frame(maxWidth:.infinity).frame(height:30)
+                        .background { if i == index { Capsule().fill(.white.opacity(0.14)).matchedGeometryEffect(id:"selected",in:ns) } }
+                }
+            }
+        }.padding(3).bubble()
+    }
+}
+func clockText(_ n: Double) -> String {
+    let value = Int(min(max(n.isFinite ? n:0,0),9999999))
+    return String(format:"%02d:%02d:%02d",value/3600,(value/60)%60,value%60)
+}

@@ -1,0 +1,24 @@
+# XcodeGen / SPM / build output
+.DS_Store
+ios/.local/
+ios/*.xcodeproj/
+ios/*.xcworkspace/
+ios/.build/
+ios/build/
+ios/DerivedData/
+ios/SourcePackages/
+ios/Payload/
+ios/*.ipa
+ios/*.xcarchive/
+ios/*.xcresult/
+ios/**/xcuserdata/
+ios/**/*.xcuserstate
+ios/*.mobileprovision
+ios/*.p12
+ios/*.xcconfig
+.env
+.env.local
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]

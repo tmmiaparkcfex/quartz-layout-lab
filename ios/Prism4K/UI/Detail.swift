@@ -1,0 +1,149 @@
+import SwiftUI
+
+struct Peek: View {
+    @EnvironmentObject var app: Cinema
+    let focus: FocusCard
+    let portal: Namespace.ID
+    @State var pulse = false
+    var movie: Movie { focus.movie }
+    var body: some View {
+        GeometryReader { geo in
+            let width = geo.size.width*0.88
+            ZStack {
+                Color(rgb:0x040508).opacity(0.68).ignoresSafeArea().onTapGesture { withAnimation(Motion.stage) { app.preview = nil } }
+                VStack(spacing:12) {
+                    VStack(alignment:.leading,spacing:12) {
+                        Artwork(movie:movie,wide:true,aura:true).frame(height:min(230,width*0.5625))
+                            .matchedGeometryEffect(id:focus.key,in:portal)
+                        Text(movie.title).font(Ink.section).padding(.horizontal,20)
+                        Text(movie.best_spec?.summary ?? "私库直连 · 播放时显示实测参数")
+                            .font(Ink.mono).foregroundStyle(Ink.cyan).padding(.horizontal,20).padding(.bottom,20)
+                    }.pane(30)
+                        .background {
+                            Artwork(movie:movie,wide:true,aura:true).blur(radius:56).opacity(pulse ? 0.38:0.18)
+                        }
+                        .rotation3DEffect(.degrees(pulse ? 0:7),axis:(x:1,y:0,z:0))
+                        .onAppear { withAnimation(.easeInOut(duration:1.6).repeatForever()) { pulse = true } }
+                    ForEach(0..<3,id:\.self) { i in
+                        Button {
+                            switch i {
+                            case 0: app.play(movie)
+                            case 1: app.favorite(movie)
+                            default: app.show(movie,focus.key)
+                            }
+                        } label: {
+                            let saved = app.favorites.contains(movie.id)
+                            Label(["立即播放",saved ? "移出片单":"加入片单","查看全部信息"][i],
+                                  systemImage:["play.fill","star.fill","info.circle"][i])
+                                .font(Ink.card).frame(maxWidth:.infinity).frame(height:48).bubble()
+                        }.rise(i,0.04)
+                    }
+                }.frame(width:width).transition(.scale(scale:0.8).combined(with:.opacity))
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        }
+    }
+}
+
+struct Detail: View {
+    @EnvironmentObject var app: Cinema
+    let focus: FocusCard
+    let portal: Namespace.ID
+    @State private var full: Movie?
+    @State private var info = false
+    @State private var season: Int?
+    @State private var choosing = false
+    private var m: Movie { full ?? focus.movie }
+    private var current: Season? { m.seasons?.first { $0.number == season } ?? m.seasons?.first }
+    private var progress: History? { app.resume(m).flatMap { app.history[$0.id] } }
+    var body: some View {
+        ZStack(alignment:.top) {
+            ScrollView {
+                VStack(alignment:.leading,spacing:20) {
+                    Artwork(movie:m,wide:true,aura:true).frame(height:420)
+                        .matchedGeometryEffect(id:focus.key,in:portal)
+                        .overlay(alignment:.bottom) {
+                            LinearGradient(colors:[.clear,Ink.black],startPoint:.top,endPoint:.bottom).frame(height:140)
+                        }
+                    VStack(alignment:.leading,spacing:14) {
+                        Text(m.title).font(Ink.hero).tracking(-0.6).frame(minHeight:34).rise(0)
+                        if !m.subtitle.isEmpty { Text(m.subtitle).font(Ink.card).foregroundStyle(Ink.secondary).rise(1) }
+                        Button {
+                            Motion.snappyPop.fire()
+                            withAnimation(Motion.pop) { info.toggle() }
+                        } label: {
+                            HStack { Specs(movie:m); Image(systemName:"info.circle").font(Ink.mono) }
+                        }.rise(2)
+                        if info {
+                            Text(m.best_spec?.summary ?? "私库原生直连 · 免验片").font(Ink.mono)
+                                .padding(16).pane(18).transition(.scale(scale:0.86,anchor:.topLeading).combined(with:.opacity))
+                        }
+                        Button { app.play(m) } label: {
+                            Label(progress.map { "继续播放 · "+clockText($0.time) } ?? "立即播放",systemImage:"play.fill").cta()
+                        }.rise(3)
+                        if let overview = m.overview { Text(overview).font(Ink.card).lineSpacing(5).foregroundStyle(Ink.secondary).rise(4) }
+                    }.padding(.horizontal,20).padding(.top,-64)
+                    if let current { episodes(current) }
+                    if let people = m.cast, !people.isEmpty {
+                        Text("演职员").font(Ink.section).padding(.horizontal,20)
+                        ScrollView(.horizontal) {
+                            LazyHStack(spacing:16) {
+                                ForEach(people.indices,id:\.self) { i in
+                                    let person = people[i]
+                                    VStack {
+                                        if let address = person.profile_url {
+                                            Artwork(movie:m,overrideURL:address).frame(width:72,height:72).clipShape(Circle())
+                                        } else { Image(systemName:"person").iconButton(72) }
+                                        Text(person.name).font(Ink.card).lineLimit(1)
+                                    }.frame(width:88)
+                                }
+                            }.padding(.horizontal,20)
+                        }.scrollIndicators(.hidden)
+                    }
+                    let similar = (m.recommendations ?? m.similar)?.filter(\.eligible) ?? []
+                    Rail(shelf:Shelf(id:"similar",title:"同样震撼的真 4K 佳作",items:similar),portal:portal)
+                }.padding(.bottom,80)
+            }.ignoresSafeArea(edges:.top).background(Ink.black.ignoresSafeArea())
+            HStack(spacing:12) {
+                Button {
+                    Motion.cinemaStage.fire()
+                    withAnimation(Motion.stage) { app.detail = nil }
+                } label: { Image(systemName:"chevron.left").iconButton() }
+                Spacer()
+                Button { app.favorite(m) } label: { Image(systemName:app.favorites.contains(m.id) ? "star.fill":"star").iconButton() }
+                ShareLink(item:m.title) { Image(systemName:"square.and.arrow.up").iconButton() }
+            }.padding(.horizontal,20).padding(.top,8)
+        }.task(id:focus.key) { if m.localID == nil { full = try? await app.api.detail(focus.movie) } }
+    }
+
+    func episodes(_ current: Season) -> some View {
+        VStack(alignment:.leading,spacing:12) {
+            Button { withAnimation(Motion.pop) { choosing.toggle() } } label: {
+                Label("第 \(current.number) 季",systemImage:"chevron.down").font(Ink.card).padding(12).bubble()
+            }.padding(.horizontal,20)
+            if choosing {
+                ScrollView(.horizontal) {
+                    HStack {
+                        ForEach(m.seasons ?? [],id:\.number) { s in
+                            Button("第 \(s.number) 季") { season = s.number; choosing = false }.padding(12).bubble()
+                        }
+                    }.padding(.horizontal,20)
+                }.transition(.scale(scale:0.9,anchor:.topLeading))
+            }
+            ScrollView(.horizontal) {
+                LazyHStack(alignment:.top,spacing:12) {
+                    ForEach(current.episodes,id:\.number) { ep in
+                        let item = Selection(movie:m,season:current.number,episode:ep)
+                        Button { app.play(m,selection:item) } label: {
+                            VStack(alignment:.leading) {
+                                Artwork(movie:m,wide:true,overrideURL:ep.still_url).frame(width:210,height:118)
+                                    .overlay(alignment:.bottom) { LineProgress(fraction:app.history[item.id]?.fraction ?? 0) }.continuous(16)
+                                Text("第 \(ep.number) 集 · \(ep.title ?? ep.name ?? "")").font(Ink.card).lineLimit(1)
+                                Text(ep.overview ?? "").font(.caption).foregroundStyle(Ink.secondary).lineLimit(2)
+                            }.frame(width:210)
+                        }
+                    }
+                }.padding(.horizontal,20)
+            }.scrollIndicators(.hidden)
+        }
+    }
+}
