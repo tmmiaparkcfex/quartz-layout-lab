@@ -292,6 +292,16 @@ struct Profile: View {
     }
 }
 
+private struct CardTurn: ViewModifier {
+    var angle: Double
+    func body(content: Content) -> some View {
+        content.rotation3DEffect(.degrees(angle),axis:(x:0,y:1,z:0),perspective:0.65)
+    }
+    static func from(_ angle: Double) -> AnyTransition {
+        .modifier(active:CardTurn(angle:angle),identity:CardTurn(angle:0)).combined(with:.opacity)
+    }
+}
+
 struct BindCard: View {
     @EnvironmentObject var app: Cinema
     @State private var drive: Drive?
@@ -309,16 +319,21 @@ struct BindCard: View {
         ZStack(alignment:.bottom) {
             Color(rgb:0x040508).opacity(0.30).ignoresSafeArea().onTapGesture { close() }
             ZStack {
-                front.opacity(drive == nil ? 1:0).allowsHitTesting(drive == nil).accessibilityHidden(drive != nil)
+                // Keep only the visible face in the hierarchy. Leaving a mirrored
+                // ScrollView over the front can capture taps after a reverse turn.
                 if let drive {
                     ScrollView {
                         back.padding(.vertical,4).frame(maxWidth:.infinity)
                     }.scrollIndicators(.visible).scrollDismissesKeyboard(.interactively)
-                        .rotation3DEffect(.degrees(180),axis:(x:0,y:1,z:0)).id(drive)
+                        .padding(20).frame(maxWidth:.infinity,maxHeight:520)
+                        .pane(32,heavy:true).iridescent(32).id(drive)
+                        .transition(CardTurn.from(-90))
+                } else {
+                    front.padding(20).frame(maxWidth:.infinity,maxHeight:520)
+                        .pane(32,heavy:true).iridescent(32)
+                        .transition(CardTurn.from(90))
                 }
-            }.padding(20).frame(maxWidth:.infinity).frame(maxHeight:520).pane(32,heavy:true).iridescent(32)
-                .rotation3DEffect(.degrees(drive == nil ? 0:180),axis:(x:0,y:1,z:0),perspective:0.65)
-                .padding(12).transition(.move(edge:.bottom))
+            }.padding(12).transition(.move(edge:.bottom)).accessibilityAddTraits(.isModal)
         }.task(id:attempt) { await login() }
             .onDisappear { authorization.close() }
     }
@@ -340,7 +355,9 @@ struct BindCard: View {
                     }.accessibilityIdentifier("drive"+String(i))
                 }
             }
-            Button("暂不绑定") { close() }.frame(maxWidth:.infinity,minHeight:44).accessibilityIdentifier("bindClose")
+            Button(action:close) {
+                Text("暂不绑定").frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+            }.accessibilityIdentifier("bindClose")
         }
     }
     var back: some View {

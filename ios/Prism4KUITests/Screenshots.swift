@@ -13,6 +13,11 @@ final class Screenshots: XCTestCase {
             let target = element(id)
             XCTAssertTrue(target.waitForExistence(timeout:12),id)
             Thread.sleep(forTimeInterval:0.55)
+            for _ in 0..<15 {
+                if target.isHittable { break }
+                Thread.sleep(forTimeInterval:0.2)
+            }
+            XCTAssertTrue(target.isHittable,id)
             target.tap()
         }
         func gone(_ id: String) -> Bool {
@@ -78,7 +83,9 @@ final class Screenshots: XCTestCase {
         shot("10-BindCard")
         tap("drive3")
         XCTAssertTrue(element("client115").waitForExistence(timeout:5))
+        XCTAssertTrue(gone("bindClose"))
         tap("bindBack")
+        XCTAssertTrue(gone("client115"))
         tap("bindClose")
         XCTAssertTrue(gone("drive3"))
         navigate(1)
