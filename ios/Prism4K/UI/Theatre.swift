@@ -78,6 +78,7 @@ struct Theatre: View {
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity).statusBarHidden(app.playing != nil)
         .keyboardTools()
+        .onChange(of:app.playing != nil) { _, active in Orientation.movie(active) }
         .onChange(of:app.playing?.id) { _, newValue in
             if let selection = app.playing {
                 lastPlayed = selection.movie
