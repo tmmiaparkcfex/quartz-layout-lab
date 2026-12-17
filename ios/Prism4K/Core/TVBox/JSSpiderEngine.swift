@@ -188,7 +188,7 @@ struct JSSpiderEngine {
                     request.setValue(value,forHTTPHeaderField:key)
                 }
             }
-            if let body, !body.isEmpty, request.httpMethod != "GET" { request.httpBody = Data(body.utf8) }
+            if !body.isEmpty, request.httpMethod != "GET" { request.httpBody = Data(body.utf8) }
             request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Prism4K/4.5",forHTTPHeaderField:"User-Agent")
             let configuration = URLSessionConfiguration.ephemeral
             configuration.httpCookieStorage = nil
@@ -260,7 +260,7 @@ struct JSSpiderEngine {
         """#
         context.evaluateScript(bootstrap)
         context.evaluateScript(script)
-        if let exceptionText { throw JSSpiderError.malformed }
+        if exceptionText != nil { throw JSSpiderError.malformed }
         let invoke = #"""
         (function(){
             try {
@@ -278,7 +278,7 @@ struct JSSpiderEngine {
         })()
         """#
         let value = context.evaluateScript(invoke)
-        if let exceptionText { throw JSSpiderError.malformed }
+        if exceptionText != nil { throw JSSpiderError.malformed }
         let output = value?.toString() ?? "{}"
         return output
     }
