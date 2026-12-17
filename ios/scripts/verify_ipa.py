@@ -120,6 +120,8 @@ def verify(ipa):
             raise ValueError("unexpected transport security policy")
         if z.read(APP + "/Anime4K.glsl") != (Path(__file__).parents[1] / "Prism4K/Player/Anime4K.glsl").read_bytes():
             raise ValueError("shader does not match source")
+        if not z.read(APP + "/Assets.car"):
+            raise ValueError("empty attribution asset catalog")
         for i in range(12):
             name = f"prism-art-{i}.jpg"
             content = z.read(APP + "/" + name)
