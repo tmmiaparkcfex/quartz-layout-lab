@@ -173,15 +173,18 @@ final class V32Tests: XCTestCase {
         let start = Date()
         var first: TimeInterval?
         var counts = Set<Int>()
-        let movie = movie(42)
+        var initialHero: String?
+        let movies = (1...5).map(movie)
         await feed.refresh(disk,server:{
             try? await service.home(transport:Transport(protocols:[HangingHome.self]))
         },collection:{ i in
             try? await Task.sleep(for:.milliseconds(30*(5-i)))
-            return Shelf(id:"lane\(i)",title:BuiltInTMDBScraper.collections[i].0,items:[movie,movie])
+            return Shelf(id:"lane\(i)",title:BuiltInTMDBScraper.collections[i].0,items:[movies[i],movies[i]])
         }) { home,offline in
             XCTAssertTrue(offline)
             if first == nil { first = Date().timeIntervalSince(start) }
+            if initialHero == nil { initialHero = home.hero_banners.first?.id }
+            if home.shelves.count < 5 { XCTAssertEqual(home.hero_banners.first?.id,initialHero) }
             counts.insert(home.shelves.count)
             XCTAssertTrue(home.shelves.allSatisfy { $0.items.count == 1 })
         }
@@ -191,6 +194,7 @@ final class V32Tests: XCTestCase {
         XCTAssertLessThan(firstTime,1.5)
         XCTAssertEqual(counts,Set(1...5))
         XCTAssertEqual(disk.read()?.shelves.map(\.title),BuiltInTMDBScraper.collections.map { $0.0 })
+        XCTAssertEqual(disk.read()?.hero_banners.map(\.id),movies.map(\.id))
         XCTAssertGreaterThan(elapsed,2.25)
         XCTAssertLessThan(elapsed,4.5)
     }
@@ -286,6 +290,24 @@ final class V32Tests: XCTestCase {
         XCTAssertEqual(log.warmed,["tvbox"])
         await LibraryIngest().run([row],scraper:scraper,publish:{ _ in false },warm:{ _ in XCTFail("removed") })
         XCTAssertEqual(paths.count,2)
+        #if os(iOS) && !SWIFT_PACKAGE
+        let cinema = Cinema(homeCache:cache)
+        let variants = ["tvbox","alternate","other-source"].map { id -> Movie in
+            var m = lit
+            m.localID = id
+            return m
+        }
+        for item in variants {
+            let input = URL(string:"https://media.invalid/"+item.id+".m3u8")!
+            cinema.library[item.id] = LibraryEntry(movie:item,subscription:TVBoxVideo(name:item.title,url:input,drive:nil),
+                source:item.id == "other-source" ? "second":"first",input:.hls(input),artHeaders:[:])
+        }
+        for item in variants {
+            cinema.play(item)
+            XCTAssertEqual(cinema.playing?.movie.id,item.id)
+            XCTAssertEqual(cinema.playing?.episode?.number,9)
+        }
+        #endif
     }
 
     @MainActor func testCancellationStopsLaterPublicationAndWarm() async {

@@ -116,10 +116,16 @@ struct FocusCard {
     }
     func switchPart(_ part: Selection) {
         guard part.movie.localID != nil else { playing = part; return }
-        guard let row = library[part.movie.id], let entry = library.values.first(where: {
-            $0.source == row.source && $0.movie.tmdb_id == part.movie.tmdb_id &&
-            $0.movie.fileSeason == part.season && $0.movie.fileEpisode == part.episode?.number
-        }) else { notice("片库中未找到该集"); return }
+        guard let row = library[part.movie.id] else { notice("片库中未找到该集"); return }
+        func matches(_ candidate: LibraryEntry) -> Bool {
+            candidate.source == row.source && candidate.movie.tmdb_id == part.movie.tmdb_id &&
+            candidate.movie.fileSeason == part.season && candidate.movie.fileEpisode == part.episode?.number
+        }
+        // Multiple encodes can match the same episode. Keep the selected
+        // file's stable ID (and input) when starting or resuming playback.
+        guard let entry = matches(row) ? row : library.values.first(where:matches) else {
+            notice("片库中未找到该集"); return
+        }
         playing = Selection(movie:entry.movie,season:part.season,episode:part.episode)
     }
     private let homeCache: EngineCache

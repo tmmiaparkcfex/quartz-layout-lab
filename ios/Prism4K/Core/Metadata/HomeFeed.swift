@@ -120,6 +120,7 @@ private extension Home {
         var backend = Home(hero_banners:[],shelves:[])
         var offline = true
         var lanes = [Int:Shelf]()
+        var fallbackHeroes = [Movie]()
         return await withTaskGroup(of:Update.self) { group in
             group.addTask { .server(await server()) }
             for i in BuiltInTMDBScraper.collections.indices {
@@ -140,16 +141,20 @@ private extension Home {
                 let live = backend.shelves + lanes.keys.sorted().compactMap { lanes[$0] }
                 var next = Home(hero_banners:backend.hero_banners,shelves:live + stale.shelves).normalized
                 if next.hero_banners.isEmpty {
-                    if live.isEmpty { next.hero_banners = stale.hero_banners }
-                    else {
-                        let heroes = Home(hero_banners:live.flatMap(\.items),shelves:[]).normalized.hero_banners
-                        next.hero_banners = heroes.isEmpty ? stale.hero_banners : Array(heroes.prefix(8))
-                    }
+                    // Keep the visible poster steady during out-of-order
+                    // lane arrival; don't start five competing logo requests.
+                    let heroes = Home(hero_banners:live.flatMap(\.items),shelves:[]).normalized.hero_banners
+                    fallbackHeroes = Array(heroes.prefix(8))
+                    next.hero_banners = current.hero_banners.isEmpty ? fallbackHeroes : current.hero_banners
                 }
                 current = next
                 publish(next,offline)
             }
             guard generation == token, !Task.isCancelled else { return false }
+            if backend.hero_banners.isEmpty, !fallbackHeroes.isEmpty {
+                current.hero_banners = fallbackHeroes
+                publish(current,offline)
+            }
             if !backend.isEmpty || !lanes.isEmpty { snapshot.write(current) }
             return true
         }

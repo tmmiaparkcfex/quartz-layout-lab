@@ -114,7 +114,12 @@ private struct GravityCore: View {
                         Image(systemName:icons[i]).font(.system(size:20)).iconButton(52)
                             .foregroundStyle(chosen == i ? Ink.cyan:Ink.primary)
                             .overlay(alignment:.bottom) {
-                                Text(NavigationOrbit.titles[i]).font(.caption2.bold()).shadow(radius:4).offset(y:18)
+                                // The rail captions now stay sharp behind the
+                                // orbit. Separate only the four tiny labels.
+                                Text(NavigationOrbit.titles[i]).font(.caption2.bold()).fixedSize()
+                                    .padding(.horizontal,7).padding(.vertical,3)
+                                    .background(Ink.black.opacity(0.86),in:Capsule())
+                                    .shadow(radius:4).offset(y:23)
                             }
                     }.shadow(color:Ink.cyan.opacity(chosen == i ? 0.95:0.2),radius:12)
                         .scaleEffect(chosen == i ? 1.13:1)
