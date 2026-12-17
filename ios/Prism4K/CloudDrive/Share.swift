@@ -32,6 +32,12 @@ struct DriveShare {
                 id = String(fragment.dropFirst(5).prefix { $0 != "?" })
             }
             if path.count == 3 && path.prefix(2) == ["w","i"] { id = path[2] }
+        case .aliyun, .baidu, .pan123, .uc, .xunlei, .pikpak:
+            let parsed = try KitBridge.parse(drive, url, supplied)
+            self.drive = drive
+            self.code = parsed.code
+            self.password = parsed.password
+            return
         default: throw PrismError.denied
         }
         guard let id, Endpoint.safeID(id) else { throw PrismError.malformed }

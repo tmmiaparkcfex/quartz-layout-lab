@@ -4,6 +4,8 @@ options:
     iOS: "17.0"
   createIntermediateGroups: true
 packages:
+  PrismCloudDriveKit:
+    path: PrismCloudDriveKit
   MPVKit:
     url: https://github.com/mpvkit/MPVKit.git
     exactVersion: 1.1.1
@@ -44,6 +46,8 @@ targets:
         Release:
           EXCLUDED_SOURCE_FILE_NAMES: "sim-*.jpg sim-*.mp4"
     dependencies:
+      - package: PrismCloudDriveKit
+        product: PrismCloudDriveKit
       - package: MPVKit
         product: MPVKit
       - package: AMSMB2
@@ -59,6 +63,16 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: studio.prism.Prism4KTests
     dependencies:
       - target: Prism4K
+  PrismCloudDriveKitTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [PrismCloudDriveKit/Tests/PrismCloudDriveKitTests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: studio.prism.PrismCloudDriveKitTests
+    dependencies:
+      - package: PrismCloudDriveKit
+        product: PrismCloudDriveKit
   Prism4KUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -74,11 +88,13 @@ schemes:
     build:
       targets:
         Prism4K: all
+        PrismCloudDriveKitTests: [test]
         Prism4KTests: [test]
         Prism4KUITests: [test]
     test:
       config: Debug
       targets:
+        - PrismCloudDriveKitTests
         - Prism4KTests
         - Prism4KUITests
     archive:

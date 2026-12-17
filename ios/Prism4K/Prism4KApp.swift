@@ -56,6 +56,10 @@ struct FocusCard {
     @Published var importNotice: String?
     @Published var watched = Set(UserDefaults.standard.stringArray(forKey:"watched") ?? [])
     @Published var drives = Drives.bound
+    var driveShelf: DriveShelf {
+        let subscriptions = connections.filter { $0.kind == .tvbox }.map { $0.requiredDrives ?? [] }
+        return DriveShelf(subscriptions:subscriptions,bound:drives)
+    }
     @Published var detail: FocusCard?
     @Published var preview: FocusCard?
     @Published var expanded: Shelf?
@@ -206,21 +210,37 @@ struct FocusCard {
         for c in connections {
             guard generation == libraryRefresh, !Task.isCancelled else { return }
             do {
-                let rows = try await c.fetch()
+                let rows: [LibraryEntry]
+                var updated = c
+                if c.kind == .tvbox {
+                    let result = try await c.subscriptionResult()
+                    rows = result.1
+                    updated.requiredDrives = DriveShelf.catalog.filter(result.0.required.contains)
+                } else { rows = try await c.fetch() }
                 guard generation == libraryRefresh, !Task.isCancelled else { return }
-                if connections.contains(where:{ $0.id == c.id }) { install(c,rows) }
+                if let index = connections.firstIndex(where:{ $0.id == c.id }) {
+                    if updated.requiredDrives != c.requiredDrives {
+                        var next = connections
+                        next[index] = updated
+                        try Vault.store(next,"sources")
+                        connections = next
+                    }
+                    if !rows.isEmpty || c.kind != .tvbox { install(updated,rows) }
+                    else { online.remove(c.id) }
+                }
             } catch PrismError.reauthorize {
                 guard generation == libraryRefresh, !Task.isCancelled else { return }
                 online.remove(c.id)
                 drives = Drives.bound
-                notice("115 授权已失效，请在「我的」重新扫码")
+                notice(c.label+" 授权已失效，请从片库重新绑定")
             } catch {
                 guard generation == libraryRefresh, !Task.isCancelled else { return }
                 online.remove(c.id)
             }
         }
     }
-    func add(_ c: Connection) async throws {
+    func add(_ draft: Connection) async throws {
+        var c = draft
         let entries: [LibraryEntry]
         var summary: String?
         if c.kind == .tvbox {
@@ -228,8 +248,14 @@ struct FocusCard {
             guard !rows.isEmpty else { throw ImportFailure(detail:report.message) }
             entries = rows
             summary = report.message
+            c.requiredDrives = DriveShelf.catalog.filter(report.required.contains)
         } else { entries = try await c.fetch() }
         try Task.checkCancellation()
+        if let drive = c.personal {
+            guard !entries.isEmpty else { throw PrismError.empty }
+            guard let generation = c.accountGeneration,
+                  AccountStore.device.account(drive)?.generation == generation else { throw PrismError.reauthorize }
+        }
         try Vault.store(connections + [c],"sources")
         connections.append(c)
         install(c,entries)
@@ -244,12 +270,19 @@ struct FocusCard {
         }
         withAnimation(Motion.stage) { adding = false; tab = 1 }
     }
+    func unbind(_ drive: Drive) async throws {
+        if drive == .pan115 { await Pan115Provider.logout() }
+        try AccountStore.device.unbind(drive)
+        drives = Drives.bound
+        for c in connections where c.personal == drive || (drive == .pan115 && c.pan) { remove(c.id) }
+    }
     func remove(_ id: String) {
         let rest = connections.filter { $0.id != id }
         do { try Vault.store(rest,"sources") } catch { return }
         revisions.removeValue(forKey:id)
         ingest.removeValue(forKey:id)?.cancel()
         connections = rest
+        importNotice = nil
         online.remove(id)
         library = library.filter { $0.value.source != id }
     }

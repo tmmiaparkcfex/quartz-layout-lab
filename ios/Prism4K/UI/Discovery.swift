@@ -100,13 +100,14 @@ struct Garage: View {
                 if let notice = app.importNotice {
                     HStack(alignment:.top) {
                         Text(notice).font(.callout).fixedSize(horizontal:false,vertical:true)
-                        Button { app.importNotice = nil } label: { Image(systemName:"xmark").iconButton(30) }
+                        Button { app.importNotice = nil } label: { Image(systemName:"xmark").iconButton(30) }.accessibilityIdentifier("noticeClose")
                     }.padding(14).aurora(Ink.cyan)
                 }
                 ScrollView(.horizontal) {
                     HStack(spacing:10) {
                         ForEach(app.connections) { c in
                             badge(c.id,c.label,c.kind.icon,groupsByID[c.id]?.count ?? 0,app.online.contains(c.id),Ink.cyan)
+                                .accessibilityIdentifier(c.kind == .tvbox ? "savedSubscription":"savedSource")
                                 .contextMenu {
                                     Button("移除本机连接",role:.destructive) { source = nil; app.remove(c.id) }
                                 }

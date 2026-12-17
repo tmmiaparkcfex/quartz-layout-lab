@@ -11,6 +11,7 @@ struct TVBoxVideo: Equatable {
 
 struct TVBoxReport {
     var videos = [TVBoxVideo]()
+    var required = Set<Drive>()
     var android = 0, lives = 0, skipped = 0, fetched = 0
     var unreadable = 0, malformed = 0
     var failed: Int { unreadable + malformed }
@@ -72,10 +73,13 @@ struct BuiltInTVBoxImporter {
         }
         func add(_ link: String,_ title: String,_ label: String,_ meta: String,_ logo: String,_ channel: Bool,
                  playlist: Bool = false) {
+            if let linkURL = URL(string:link), let hint = DriveShelf.provider(linkURL) {
+                page.report.required.insert(hint)
+            }
             guard page.report.videos.count < 2000, let url = SubscriptionHTTP.resolve(link,from:base), !seen.contains(url) else {
                 page.report.skipped += 1; return
             }
-            let drive = channel ? nil:Drive.allCases.first { (try? DriveShare($0,url:url,password:"")) != nil }
+            let drive = DriveShelf.provider(url).flatMap { (try? DriveShare($0,url:url,password:""))?.drive }
             let hls = playlist || url.pathExtension.lowercased() == "m3u8"
             guard channel || drive != nil || hls || VideoChoice.supports(url.lastPathComponent) else {
                 page.report.skipped += 1; return
@@ -128,6 +132,13 @@ struct BuiltInTVBoxImporter {
                 return
             }
             guard let row = node as? ObjectMap else { return }
+            // Inspect URL values, not site names or arbitrary text. Never
+            // execute or fetch a crawler, even when it contains a drive link.
+            for field in ["ext","api","url"] {
+                if let url = URL(string:row.str(field)), let hint = DriveShelf.provider(url) {
+                    page.report.required.insert(hint)
+                }
+            }
             let type = row.str("type")
             if type == "3" && (kind == "sites" || row["api"] != nil) { page.report.android += 1; return }
             let api = row.str("api")
@@ -218,6 +229,7 @@ struct BuiltInTVBoxImporter {
                     case .parsed(let value): page = value
                     }
                     result.fetched += 1
+                    result.required.formUnion(page.report.required)
                     result.android += page.report.android
                     result.lives += page.report.lives
                     result.skipped += page.report.skipped

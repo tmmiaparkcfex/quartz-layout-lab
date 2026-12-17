@@ -4,7 +4,7 @@ import FoundationNetworking
 #endif
 
 enum Drive: String, Codable, CaseIterable {
-    case mobile_cloud, tianyi_cloud, quark, pan115, uc, aliyun, magnet
+    case aliyun, quark, pan115, baidu, mobile_cloud, tianyi_cloud, pan123, uc, xunlei, pikpak, openlist, magnet
     var name: String {
         switch self {
         case .mobile_cloud: "移动云盘"
@@ -13,6 +13,11 @@ enum Drive: String, Codable, CaseIterable {
         case .pan115: "115 网盘"
         case .uc: "UC 网盘"
         case .aliyun: "阿里云盘"
+        case .baidu: "百度网盘"
+        case .pan123: "123 云盘"
+        case .xunlei: "迅雷云盘"
+        case .pikpak: "PikPak"
+        case .openlist: "OpenList"
         case .magnet: "磁力"
         }
     }

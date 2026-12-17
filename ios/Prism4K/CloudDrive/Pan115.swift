@@ -147,14 +147,13 @@ struct Pan115Provider: CloudDriveProvider {
     }
 }
 
-/// Device-flow convenience only: the sole completion authority remains 115's
+/// Device-flow convenience only: the sole completion authority remains the provider's
 /// signed status endpoint plus PKCE exchange. No browser data is consumed.
 @MainActor final class OfficialAuthorization: NSObject, ObservableObject, ASWebAuthenticationPresentationContextProviding {
     private var session: ASWebAuthenticationSession?
     private weak var window: UIWindow?
-    func show(_ url: URL) -> Bool {
-        guard Endpoint.valid(url), url.scheme == "https", let host = url.host?.lowercased(),
-              host == "115.com" || host.hasSuffix(".115.com"),
+    func show(_ url: URL, drive: Drive) -> Bool {
+        guard drive.acceptsAuthorization(url),
               let anchor = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
                 .first(where:{ $0.activationState == .foregroundActive })?.keyWindow else { return false }
         close()

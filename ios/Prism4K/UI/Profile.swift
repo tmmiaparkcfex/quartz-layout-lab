@@ -7,21 +7,19 @@ struct Profile: View {
     @AppStorage("ambilight") private var ambilight = true
     @AppStorage("night") private var night = false
     @AppStorage("comments.enabled") private var enabled = true
-    private let providers: [Drive] = [.pan115,.quark,.mobile_cloud,.tianyi_cloud]
-    private let colors = [Color(rgb:0x487BFF),Color(rgb:0x966BFA),Color(rgb:0x17BB9D),Color(rgb:0xFE784F)]
-    private let icons = ["square.stack.3d.up.fill","circle.hexagongrid.fill","cloud.fill","cloud.sun.fill"]
-
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:12) {
                 archive
                 collection
-                HStack {
-                    Text("个人网盘通行证").font(Ink.section)
-                    Spacer()
-                    Button("绑定网盘") { open(nil) }.font(.caption.bold()).foregroundStyle(Ink.cyan).padding(8)
+                if app.driveShelf.visible {
+                    HStack {
+                        Text("个人网盘通行证").font(Ink.section).accessibilityIdentifier("driveShelf")
+                        Spacer()
+                        Button("绑定网盘") { open(nil) }.font(.caption.bold()).foregroundStyle(Ink.cyan).padding(8)
+                    }
+                    passes
                 }
-                passes
                 HStack {
                     Text("播放偏好").font(Ink.section)
                     Spacer()
@@ -37,8 +35,10 @@ struct Profile: View {
                 VStack(spacing:1) {
                     preference("在线彩色弹幕","text.bubble.fill",Ink.cyan,$enabled)
                     preference("屏幕溢光","light.max",Ink.violet,$ambilight)
-                    preference("退播清理缓存","sparkles",Ink.green,$cleanup)
-                        .accessibilityHint("只清理本应用创建并核验归属的临时文件")
+                    if app.driveShelf.visible {
+                        preference("退播清理缓存","sparkles",Ink.green,$cleanup)
+                            .accessibilityHint("只清理本应用创建并核验归属的临时文件")
+                    }
                     preference("深夜人声增强","moon.stars.fill",Ink.gold,$night)
                 }.padding(.horizontal,12).padding(.vertical,5).aurora(Color(rgb:0x455986).opacity(0.55),23)
             }.padding(.horizontal,18).padding(.top,14).padding(.bottom,140)
@@ -107,27 +107,18 @@ struct Profile: View {
         withAnimation(Motion.stage) { app.binding = true }
     }
     private var passes: some View {
-        ScrollView(.horizontal) {
+        let shelf = app.driveShelf
+        return ScrollView(.horizontal) {
             HStack(spacing:10) {
-                ForEach(providers.indices,id:\.self) { i in
-                    let drive = providers[i]
-                    let active = app.drives.contains(drive)
+                ForEach(Array(shelf.ordered.enumerated()),id:\.element) { index, drive in
+                    let needed = shelf.required.contains(drive)
                     Button { open(drive) } label: {
-                        VStack(alignment:.leading,spacing:10) {
-                            HStack {
-                                Image(systemName:icons[i]).font(.title3)
-                                Spacer()
-                                Image(systemName:"arrow.up.right").font(.caption2)
-                            }
-                            Text(drive.name).font(Ink.card)
-                            HStack(spacing:6) {
-                                if active { Pulse() } else { Circle().fill(.white.opacity(0.6)).frame(width:6,height:6) }
-                                Text(active ? "已授权":(drive == .pan115 ? "未绑定":"待合作授权")).font(.caption2.weight(.medium))
-                            }
-                        }.padding(12).frame(width:114,height:102,alignment:.leading).aurora(colors[i],18)
-                    }.accessibilityIdentifier("pass\(i)")
+                        PassFace(drive:drive,active:app.drives.contains(drive),needed:needed)
+                            .frame(width:138)
+                    }.accessibilityIdentifier("pass\(index)").accessibilityLabel(drive.name)
+                        .accessibilityValue(needed ? "订阅源需要":drive.caption)
                 }
-            }
+            }.padding(.vertical,4)
         }.scrollIndicators(.hidden).scrollDismissesKeyboard(.interactively)
     }
     private func preference(_ title: String,_ icon: String,_ tint: Color,_ value: Binding<Bool>) -> some View {

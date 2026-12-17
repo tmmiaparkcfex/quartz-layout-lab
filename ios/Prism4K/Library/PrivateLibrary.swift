@@ -24,10 +24,13 @@ struct Connection: Codable, Identifiable {
     var secret = ""
     var bookmark: Data?
     var pan = false
+    var personal: Drive?
+    var accountGeneration: UUID?
+    var requiredDrives: [Drive]?
     var require4K: Bool?
     var enrich: Bool?
     var sync: Bool?
-    var label: String { pan ? "115 网盘" : kind.rawValue }
+    var label: String { personal?.name ?? (pan ? "115 网盘" : kind.rawValue) }
     var headers: [String:String] {
         switch kind {
         case .emby, .jellyfin: ["X-Emby-Token":secret]
@@ -55,6 +58,13 @@ struct Connection: Codable, Identifiable {
             let (_,entries) = try await subscriptionResult()
             guard !entries.isEmpty else { throw PrismError.empty }
             return entries
+        }
+        if let personal, let generation = accountGeneration {
+            let client = try AccountStore.device.session(personal,generation:generation)
+            let items = try await client.directory(address.isEmpty ? nil : address)
+            return items.filter { !$0.folder }.map {
+                entry($0.id,$0.name,.personal(personal,generation,$0.id))
+            }
         }
         if pan {
             let folder = address.isEmpty ? "0" : address
@@ -225,6 +235,7 @@ struct LibraryEntry {
 }
 enum LibraryInput {
     case local(Data,String), http(DirectStreamTicket), smb(SMB2Manager,String), pan(String,String)
+    case personal(Drive,UUID,String)
     case share(Drive,URL), hls(URL), subscription(URL)
     #if DEBUG && targetEnvironment(simulator)
     case fixture(URL)
@@ -234,6 +245,9 @@ enum LibraryInput {
         #if DEBUG && targetEnvironment(simulator)
         case .fixture(let url): return MediaInput(address:url.path)
         #endif
+        case .personal(let drive,let generation,let file):
+            let client = try AccountStore.device.session(drive,generation:generation)
+            return try await PersonalStream(client,file:file).open()
         case .share: throw PrismError.unsupported
         case .subscription(let url): return try await SubscriptionMedia.progressive(url)
         case .hls(let url):

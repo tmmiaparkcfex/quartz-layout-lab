@@ -4,8 +4,8 @@ $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 # Prefer an already configured developer environment. The workspace-local
 # fallback uses an extracted toolchain and SDK; nothing is installed globally.
-if (!$env:SDKROOT -and (Test-Path '.local\tool\Platforms\6.1.2')) {
-    $local = (Resolve-Path .local).Path
+$local = if ($env:PRISM_SWIFT_ROOT) { $env:PRISM_SWIFT_ROOT } else { Join-Path $PSScriptRoot '.local' }
+if (!$env:SDKROOT -and (Test-Path "$local\tool\Platforms\6.1.2")) {
     $dev = "$local\tool\Platforms\6.1.2\Windows.platform\Developer"
     $env:SDKROOT = "$dev\SDKs\Windows.sdk"
     $env:Path = "$local\tool;$local\tool\Toolchains\6.1.2+Asserts\usr\bin;$env:Path"
@@ -23,6 +23,41 @@ $xc = Join-Path $env:SDKROOT '..\..\Library\XCTest-development\usr'
 $env:PATH = "$xc\bin64;$out;$env:PATH"
 $xcLib = "$xc\lib\swift\windows"
 $flags = @('-module-cache-path', "$out\cache", '-use-ld=lld', '-swift-version', '5')
+$sources = (Get-ChildItem PrismCloudDriveKit\Sources\PrismCloudDriveKit -Recurse -Filter *.swift).FullName
+swiftc @flags -enable-testing -emit-module -emit-module-path "$out\PrismCloudDriveKit.swiftmodule" -module-name PrismCloudDriveKit -emit-library $sources -o "$out\PrismCloudDriveKit.dll"
+if ($LASTEXITCODE) { throw 'PrismCloudDriveKit library build failed' }
+
+$tests = (Get-ChildItem PrismCloudDriveKit\Tests\PrismCloudDriveKitTests -Filter *.swift).FullName
+$runner = @('import XCTest', 'XCTMain([')
+foreach ($file in $tests) {
+    $lines = Get-Content $file -Encoding utf8
+    $current = $null
+    $entries = @()
+    foreach ($line in $lines) {
+        $m = [regex]::Match($line, 'class (\w+)\s*:\s*XCTestCase')
+        if ($m.Success) { $current = $m.Groups[1].Value; continue }
+        $t = [regex]::Match($line, '^\s*func (test\w+)\(\)\s*(async)?')
+        if ($t.Success -and $current) {
+            $name = $t.Groups[1].Value
+            $entry = "$current.$name"
+            if ($t.Groups[2].Success) { $entry = "asyncTest($entry)" }
+            $entries += "(`"$name`", $entry),"
+        }
+    }
+    if ($entries.Count -gt 0) {
+        $runner += 'testCase(['
+        $runner += $entries
+        $runner += ']),'
+    }
+}
+$runner += '])'
+$runner | Set-Content "$out\main.swift" -Encoding ASCII
+swiftc @flags -enable-testing -I $xcLib -L "$xcLib\x86_64" -I $out -L $out -lPrismCloudDriveKit $tests "$out\main.swift" -o "$out\KitRunner.exe"
+if ($LASTEXITCODE) { throw 'XCTest build failed' }
+& "$out\KitRunner.exe"
+if ($LASTEXITCODE) { throw 'XCTest failed' }
+
+$flags += @('-I', $out, '-L', $out, '-lPrismCloudDriveKit')
 $files = (Get-ChildItem Prism4K/Core/*.swift,Prism4K/CloudDrive/*.swift -Exclude Pan115.swift).FullName
 $files += (Get-ChildItem Prism4K/Core/*/*.swift).FullName
 $files += (Get-ChildItem Prism4K/Player/Stream.swift,Prism4K/Player/MagnetBridge.swift,Prism4K/Player/Subtitles.swift).FullName

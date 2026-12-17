@@ -22,6 +22,7 @@ jobs:
           xcodebuild -version | grep -Fx 'Xcode 16.4'
           plutil -lint Info.plist
           python3 -m unittest discover -s scripts -v
+          swift test --package-path PrismCloudDriveKit
           swift test
           # Public test media lives only in Debug; no API key is used by UI tests.
           for image in gEU2QniE6E77NI6lCU6MxlNBvIx 8b8R8l88Qje9dn9OE8PY05Nxl1X gajva2L0rPYkEWjzgFlBXCAVBE5 rAiYTfKGqDCRIIqo664sY9XZIvQ \
@@ -47,7 +48,7 @@ jobs:
           xcodebuild test -project Prism4K.xcodeproj -scheme Prism4K \
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
             -disableAutomaticPackageResolution -resultBundlePath Test.xcresult
-      - name: Check eleven XCUIScreen PNGs
+      - name: Check twelve XCUIScreen PNGs
         run: |
           set -euo pipefail
           xcrun xcresulttool export attachments --path Test.xcresult --output-path Attachments

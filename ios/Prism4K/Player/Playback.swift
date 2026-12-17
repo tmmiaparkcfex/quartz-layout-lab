@@ -403,7 +403,7 @@ struct FilmSurface: UIViewRepresentable {
             catch PrismError.shareDead { reason = "分享已失效，暂无其他可用线路" }
             catch PrismError.reauthorize {
                 store.drives = Drives.bound
-                reason = "网盘授权已失效，请在「我的」重新扫码"
+                reason = "网盘授权已失效，请从片库重新绑定"
                 if privateItem { fault = reason }
                 else { store.notice(reason) }
             }

@@ -28,11 +28,11 @@ struct AddSource: View {
                     else if kind == .local {
                         Button { folder = false; picking = true } label: { Label("从「文件」选片",systemImage:"film").cta() }
                         Button { folder = true; picking = true } label: { Label("打开目录",systemImage:"folder").padding().bubble() }
-                        if app.drives.contains(.pan115) {
+                        if Pan115Provider().bound {
                             TextField("115 目录 ID · 留空为根目录",text:$entry.address).keyboardType(.numberPad).padding().pane(16)
                             Button("直连 115 原目录") { entry.pan = true; connect(entry) }.padding().bubble()
                         }
-                        Button("绑定个人网盘") { close(); app.binding = true }.font(Ink.card)
+                        driveLink
                     } else { fields(kind) }
                 } else {
                     LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:8),count:3),spacing:10) {
@@ -44,9 +44,10 @@ struct AddSource: View {
                                     Image(systemName:value.icon).font(.title2).foregroundStyle(Ink.cyan)
                                     Text(value.rawValue).font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.65)
                                 }.frame(maxWidth:.infinity).frame(height:104).pane(18)
-                            }
+                            }.accessibilityIdentifier(value == .tvbox ? "sourceTVBox":"source-"+value.rawValue)
                         }
                     }
+                    if app.addingChoices == nil { driveLink }
                 }
                 if !status.isEmpty { Text(status).font(Ink.card).foregroundStyle(Ink.secondary) }
             }.padding(20)
@@ -65,6 +66,16 @@ struct AddSource: View {
             } catch { status = "无法读取所选文件" }
         }
     }
+    private var driveLink: some View {
+        Button {
+            close()
+            app.initialDrive = nil
+            app.binding = true
+        } label: {
+            Label("个人网盘 / OpenList",systemImage:"cloud").font(.subheadline.weight(.medium))
+                .foregroundStyle(Ink.secondary).frame(maxWidth:.infinity,minHeight:44)
+        }.accessibilityIdentifier("personalDrives")
+    }
     var tvFields: some View {
         VStack(spacing:10) {
             TextField("订阅地址、JSON 或 M3U",text:$entry.address,axis:.vertical)
@@ -79,7 +90,7 @@ struct AddSource: View {
             Button {
                 entry.require4K = require4K; entry.enrich = enrich; entry.sync = sync
                 connect(entry)
-            } label: { Text("导入订阅源").cta() }.disabled(entry.address.isEmpty)
+            } label: { Text("导入订阅源").cta() }.disabled(entry.address.isEmpty).accessibilityIdentifier("importSubscription")
         }
     }
     func fields(_ type: Connection.Kind) -> some View {
@@ -234,7 +245,7 @@ struct AdvancedServices: View {
     }
 }
 
-private struct CardTurn: ViewModifier {
+struct CardTurn: ViewModifier {
     var angle: Double
     func body(content: Content) -> some View {
         content.rotation3DEffect(.degrees(angle),axis:(x:0,y:1,z:0),perspective:0.65)
@@ -242,173 +253,4 @@ private struct CardTurn: ViewModifier {
     static func from(_ angle: Double) -> AnyTransition {
         .modifier(active:CardTurn(angle:angle),identity:CardTurn(angle:0)).combined(with:.opacity)
     }
-}
-
-struct BindCard: View {
-    @EnvironmentObject var app: Cinema
-    @State private var drive: Drive?
-    @State private var clientID = Pan115Provider.appID
-    @State private var attempt = UUID()
-    @State private var saving = false
-    @FocusState private var editingID: Bool
-    @State private var qr: UIImage?
-    @State private var appLink: URL?
-    @StateObject private var authorization = OfficialAuthorization()
-    @State private var success = false
-    @State private var error: String?
-    private let drives: [Drive] = [.mobile_cloud,.tianyi_cloud,.quark,.pan115]
-    var body: some View {
-        ZStack(alignment:.bottom) {
-            Color(rgb:0x040508).opacity(0.30).ignoresSafeArea().onTapGesture { close() }
-            ZStack {
-                // Keep only the visible face in the hierarchy. Leaving a mirrored
-                // ScrollView over the front can capture taps after a reverse turn.
-                if let drive {
-                    ScrollView {
-                        back.padding(.vertical,4).frame(maxWidth:.infinity)
-                    }.scrollIndicators(.visible).scrollDismissesKeyboard(.interactively)
-                        .padding(20).frame(maxWidth:.infinity,maxHeight:520)
-                        .pane(32,heavy:true).iridescent(32).id(drive)
-                        .transition(CardTurn.from(-90))
-                } else {
-                    front.padding(20).frame(maxWidth:.infinity,maxHeight:520)
-                        .pane(32,heavy:true).iridescent(32)
-                        .transition(CardTurn.from(90))
-                }
-            }.padding(12).transition(.move(edge:.bottom)).accessibilityAddTraits(.isModal)
-        }.keyboardHost().onAppear {
-            if let initial = app.initialDrive {
-                app.initialDrive = nil
-                withAnimation(Motion.liquid) { drive = initial; attempt = UUID() }
-            }
-        }.task(id:attempt) { await login() }
-            .onDisappear { authorization.close() }
-    }
-    var front: some View {
-        VStack(alignment:.leading,spacing:20) {
-            Text("绑定个人网盘").font(.system(size:25,weight:.bold))
-            Text("凭证仅存本机钥匙串。分享接收需另获官方权限。").font(Ink.card).foregroundStyle(Ink.secondary)
-            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:12) {
-                ForEach(drives.indices,id:\.self) { i in
-                    Button {
-                        Motion.liquidMorph.fire()
-                        withAnimation(Motion.liquid) { drive = drives[i]; attempt = UUID() }
-                    } label: {
-                        VStack(spacing:12) {
-                            Image(systemName:["cloud.fill","cloud.sun.fill","circle.hexagongrid.fill","square.stack.3d.up.fill"][i]).font(.largeTitle)
-                            Text(drives[i].name).font(Ink.card)
-                            Tag(["待合作授权","待合作授权","待合作授权","个人文件"][i],[Ink.green,Ink.cyan,Ink.gold,Color(rgb:0xBF5AF2)][i])
-                        }.frame(maxWidth:.infinity).frame(height:136).pane(18)
-                    }.accessibilityIdentifier("drive"+String(i))
-                }
-            }
-            Button(action:close) {
-                Text("暂不绑定").frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
-            }.accessibilityIdentifier("bindClose")
-        }
-    }
-    var back: some View {
-        VStack(spacing:12) {
-            HStack {
-                Text(drive?.name ?? "").font(Ink.section)
-                Spacer()
-                if !success {
-                    Button("返回") {
-                        editingID = false
-                        Motion.liquidMorph.fire()
-                        authorization.close()
-                        withAnimation(Motion.liquid) {
-                            drive = nil; qr = nil; appLink = nil; error = nil; attempt = UUID()
-                        }
-                    }.padding(10).bubble().disabled(saving).accessibilityIdentifier("bindBack")
-                }
-            }
-            if drive == .pan115 && !success {
-                credentials
-                if app.drives.contains(.pan115) {
-                    Button("解绑 115") {
-                        Task {
-                            await Pan115Provider.logout()
-                            for c in app.connections where c.pan { app.remove(c.id) }
-                            app.drives = Drives.bound
-                            close()
-                        }
-                    }.padding(12).bubble()
-                }
-            }
-            if success {
-                Image(systemName:"checkmark.circle.fill").font(.system(size:88)).foregroundStyle(Ink.green)
-                    .padding().shimmer().transition(.scale.combined(with:.opacity))
-            } else if let error {
-                Image(systemName:"lock.shield").font(.largeTitle).foregroundStyle(Ink.cyan)
-                Text(error).font(Ink.card)
-            } else if let qr {
-                Image(uiImage:qr).interpolation(.none).resizable().frame(width:216,height:216).padding().background(.white).continuous(16)
-                Text("请用官方 App 扫码并确认").font(Ink.card)
-                if let appLink {
-                    Button {
-                        if !authorization.show(appLink) { app.notice("请使用官方 App 扫码") }
-                    } label: { Text("打开官方网页快捷授权").cta() }
-                } else {
-                    Text("官方未提供快捷链接，请扫码。").font(.caption).foregroundStyle(Ink.secondary)
-                }
-            } else if let drive, app.drives.contains(drive) { Text("已授权 · 仅限个人文件") }
-            else { ProgressView() }
-        }
-    }
-    private var credentials: some View {
-        VStack(alignment:.leading,spacing:8) {
-            HStack {
-                TextField("115 AppID · 需官方获批",text:$clientID).keyboardType(.numberPad)
-                    .focused($editingID).padding(12).pane(14).accessibilityIdentifier("client115")
-                Button("保存") {
-                    editingID = false
-                    let id = clientID.trimmingCharacters(in:.whitespacesAndNewlines)
-                    guard id.isEmpty || Pan115Wire.validApp(id) else {
-                        app.notice("请核对数字 AppID"); return
-                    }
-                    saving = true
-                    authorization.close()
-                    qr = nil; error = nil; appLink = nil; attempt = UUID()
-                    Task {
-                        defer { saving = false; attempt = UUID() }
-                        do {
-                            let changed = id != Pan115Provider.appID
-                            try await Pan115Provider.configure(id)
-                            if changed {
-                                for c in app.connections where c.pan { app.remove(c.id) }
-                                app.drives = Drives.bound
-                            }
-                            app.notice(id.isEmpty ? "已移除 115 AppID":"AppID 已存入本机钥匙串")
-                        } catch { app.notice("请核对数字 AppID 与钥匙串权限") }
-                    }
-                }.disabled(saving).padding(10).bubble()
-            }
-            Text("更换 AppID 会解绑原账号并移除本机 115 目录记录。扫码仅支持个人文件，不含分享接收。")
-                .font(.caption).foregroundStyle(Ink.secondary)
-        }
-    }
-    func login() async {
-        guard !saving, let drive, !app.drives.contains(drive), let provider = Drives.all.first(where:{ $0.drive == drive }) else { return }
-        for await state in provider.startQRLogin() {
-            guard !Task.isCancelled else { return }
-            switch state {
-            case .unavailable(let reason): authorization.close(); error = reason
-            case .code(let text,let link):
-                let filter = CIFilter.qrCodeGenerator()
-                filter.message = Data(text.utf8)
-                filter.correctionLevel = "M"
-                guard let ci = filter.outputImage, let cg = CIContext().createCGImage(ci,from:ci.extent) else { error = "无法生成二维码"; return }
-                qr = UIImage(cgImage:cg)
-                appLink = link
-            case .success:
-                authorization.close()
-                Motion.celebrate.fire()
-                withAnimation(Motion.success) { success = true }
-                try? await Task.sleep(for:.milliseconds(700))
-                if !Task.isCancelled { app.bound() }
-            }
-        }
-    }
-    func close() { withAnimation(Motion.stage) { app.pending = nil; app.binding = false; app.drives = Drives.bound } }
 }

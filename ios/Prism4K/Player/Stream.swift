@@ -15,6 +15,17 @@ struct DirectStreamTicket {
 }
 
 enum RangedHTTP {
+    static func publicHeaders(_ fields: [String:String]) -> [String:String] {
+        fields.filter { key, value in
+            if key.lowercased() == "user-agent" { return true }
+            guard key.lowercased() == "referer", let ref = URL(string:value),
+                  Endpoint.valid(ref), ref.scheme == "https", ref.query == nil,
+                  ["","/"].contains(ref.path), ref.port == nil || ref.port == 443,
+                  let host = ref.host?.lowercased() else { return false }
+            return ["pan.quark.cn","yun.139.com","caiyun.139.com","cloud.189.cn","115.com",
+                    "www.alipan.com","pan.baidu.com","drive.uc.cn","pan.xunlei.com","mypikpak.com"].contains(host)
+        }
+    }
     static func read(_ ticket: DirectStreamTicket, _ range: Range<Int64>,
                      transport: Transport = Transport()) async throws -> (Data,Int64) {
         guard range.lowerBound >= 0, range.upperBound > range.lowerBound,
@@ -50,14 +61,7 @@ enum RangedHTTP {
                     guard !Endpoint.isLocal(next) else { throw PrismError.denied }
                     // An allow-list, not a deny-list. Even a bounce to the original
                     // origin must never recover credentials or a signed Referer.
-                    headers = headers.filter { key,value in
-                        if key.lowercased() == "user-agent" { return true }
-                        guard key.lowercased() == "referer", let ref = URL(string:value),
-                              Endpoint.valid(ref), ref.scheme == "https", ref.query == nil,
-                              ["","/"].contains(ref.path), ref.port == nil || ref.port == 443,
-                              let host = ref.host?.lowercased() else { return false }
-                        return ["pan.quark.cn","yun.139.com","caiyun.139.com","cloud.189.cn","115.com"].contains(host)
-                    }
+                    headers = publicHeaders(headers)
                 }
                 url = next
                 continue

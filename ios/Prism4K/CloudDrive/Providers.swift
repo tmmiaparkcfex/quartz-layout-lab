@@ -187,12 +187,15 @@ extension CloudDriveProvider {
         }
     }
 }
-struct MobileCloudProvider: CloudDriveProvider { var sdk: any DriveSDK = MobileCloudSDK() }
-struct TianyiCloudProvider: CloudDriveProvider { var sdk: any DriveSDK = TianyiCloudSDK() }
-struct QuarkDriveProvider: CloudDriveProvider { var sdk: any DriveSDK = QuarkDriveSDK() }
+struct KitProvider: CloudDriveProvider { let sdk: any DriveSDK }
 
 enum Drives {
-    static let all: [any CloudDriveProvider] = [MobileCloudProvider(), TianyiCloudProvider(), QuarkDriveProvider(), Pan115Provider()]
+    static var all: [any CloudDriveProvider] {
+        DriveShelf.catalog.map { drive -> any CloudDriveProvider in
+            if drive == .pan115 && Pan115Provider().bound { return Pan115Provider() }
+            return KitProvider(sdk:KitSDK(drive:drive,access:try? AccountStore.device.session(drive)))
+        }
+    }
     static var bound: [Drive] { all.filter(\.bound).map(\.drive) }
     static func ticket(_ c: Candidate, reportDead: () async -> Void) async throws -> DirectStreamTicket {
         guard let provider = all.first(where:{ $0.drive == c.provider && $0.bound }) else { throw PrismError.unsupported }
