@@ -1,0 +1,302 @@
+import SwiftUI
+
+// A saturated light source behind the glass, not a row of system materials.
+extension View {
+    func aurora(_ light: Color,_ r: CGFloat = 20) -> some View {
+        self.background {
+            ZStack {
+                LinearGradient(colors:[light.opacity(0.42),light.opacity(0.05),Ink.black.opacity(0.1)],
+                               startPoint:.topLeading,endPoint:.bottomTrailing)
+                RadialGradient(colors:[light.opacity(0.42),.clear],center:.bottomTrailing,startRadius:0,endRadius:96)
+                LinearGradient(colors:[.white.opacity(0.12),.clear],startPoint:.top,endPoint:.center)
+            }
+        }.continuous(r).overlay {
+            RoundedRectangle(cornerRadius:r,style:.continuous).strokeBorder(Ink.rim,lineWidth:0.7).allowsHitTesting(false)
+        }
+    }
+}
+
+private struct Lenses: View {
+    @Binding var choice: Int
+    static let names = ["全部","电影","剧集","动画","订阅源","直播"]
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing:6) {
+                ForEach(Self.names.indices,id:\.self) { i in
+                    Button {
+                        Motion.magneticTick.fire()
+                        withAnimation(Motion.tick) { choice = i }
+                    } label: {
+                        Text(Self.names[i]).font(.system(size:13,weight:.semibold)).padding(.horizontal,12)
+                            .frame(height:34).foregroundStyle(i == choice ? Ink.black:Ink.primary)
+                            .background {
+                                if i == choice { Capsule().fill(LinearGradient(colors:[.white,Ink.cyan],startPoint:.leading,endPoint:.trailing)) }
+                                else { Capsule().fill(.white.opacity(0.065)).overlay(Capsule().strokeBorder(Ink.rim,lineWidth:0.5)) }
+                            }
+                    }.accessibilityIdentifier("lens\(i)")
+                }
+            }
+        }.scrollIndicators(.hidden).scrollDismissesKeyboard(.interactively)
+    }
+}
+
+extension Cinema {
+    func matches(_ movie: Movie,lens: Int) -> Bool {
+        let subscription = library[movie.id]?.subscription
+        switch lens {
+        case 1: return movie.media_type == "movie" && subscription?.live != true
+        case 2: return movie.media_type == "tv"
+        case 3: return movie.genres?.contains("动画") == true
+        case 4: return subscription != nil
+        case 5: return subscription?.live == true
+        default: return true
+        }
+    }
+    var savedMovies: [Movie] {
+        var seen = Set<String>()
+        return (catalogue + BuiltInSeedCatalog.films + favoriteCards).filter { favorites.contains($0.id) && seen.insert($0.id).inserted }
+    }
+}
+
+struct Garage: View {
+    @EnvironmentObject var app: Cinema
+    let portal: Namespace.ID
+    @State private var choice = 0
+    @State private var source: String?
+    private let colors = [Ink.cyan,Color(rgb:0xFF925F),Ink.violet,Ink.green]
+    private let groups: [[Connection.Kind]] = [[.tvbox],[.emby,.plex,.jellyfin],[.smb,.dav],[.local]]
+    private let names = ["TVBox 与 M3U","Emby 与 Plex","NAS 与 WebDAV","本地文件与网盘"]
+    private let icons = ["antenna.radiowaves.left.and.right","play.square.stack.fill","externaldrive.connected.to.line.below.fill","folder.fill"]
+
+    private func add(_ kinds: [Connection.Kind]? = nil) {
+        app.addingKind = kinds?.count == 1 ? kinds?.first:nil
+        app.addingChoices = kinds
+        Motion.cinemaStage.fire()
+        withAnimation(Motion.stage) { app.adding = true }
+    }
+    var body: some View {
+        let library = app.wall
+        let saved = app.savedMovies.filter { $0.localID == nil }
+        let all = library + saved
+        let groupsByID = Dictionary(grouping:app.library.values,by:\.source)
+        let total = Set(groupsByID.keys).union(app.connections.map(\.id)).count + (saved.isEmpty ? 0:1)
+        let filtered = all.filter { movie in
+            let belongs = source == "saved" ? movie.localID == nil : (source == nil || app.library[movie.id]?.source == source)
+            return belongs && app.matches(movie,lens:choice)
+        }
+        ScrollView {
+            VStack(alignment:.leading,spacing:18) {
+                HStack {
+                    VStack(alignment:.leading,spacing:5) {
+                        Text("片库").font(Ink.hero)
+                        Text("\(all.count) 部影片  ·  \(total) 个来源").font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.8))
+                    }
+                    Spacer()
+                    Button { add() } label: {
+                        Label("添加",systemImage:"plus").font(Ink.card).padding(.horizontal,16).frame(height:42)
+                            .aurora(Ink.cyan,22).iridescent().shadow(color:Ink.cyan.opacity(0.32),radius:12)
+                    }.accessibilityIdentifier("addSource")
+                }
+                if let notice = app.importNotice {
+                    HStack(alignment:.top) {
+                        Text(notice).font(.callout).fixedSize(horizontal:false,vertical:true)
+                        Button { app.importNotice = nil } label: { Image(systemName:"xmark").iconButton(30) }
+                    }.padding(14).aurora(Ink.cyan)
+                }
+                ScrollView(.horizontal) {
+                    HStack(spacing:10) {
+                        ForEach(app.connections) { c in
+                            badge(c.id,c.label,c.kind.icon,groupsByID[c.id]?.count ?? 0,app.online.contains(c.id),Ink.cyan)
+                                .contextMenu {
+                                    Button("移除本机连接",role:.destructive) { source = nil; app.remove(c.id) }
+                                }
+                        }
+                        ForEach(groupsByID.keys.filter { key in !app.connections.contains { $0.id == key } }.sorted(),id:\.self) { key in
+                            badge(key,"本地文件","folder.fill",groupsByID[key]?.count ?? 0,true,Ink.cyan)
+                        }
+                        if !saved.isEmpty { badge("saved","我的收藏","star.fill",saved.count,true,Ink.gold) }
+                        Button { add([.tvbox]) } label: {
+                            VStack(alignment:.leading,spacing:7) {
+                                Label("TVBox",systemImage:"antenna.radiowaves.left.and.right").font(Ink.card)
+                                Text("＋ 导入订阅").font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.8))
+                            }.padding(.horizontal,14).frame(height:74).aurora(Ink.violet,18)
+                        }.accessibilityIdentifier("tvbox")
+                    }
+                }.scrollIndicators(.hidden).scrollDismissesKeyboard(.interactively)
+                Lenses(choice:$choice)
+                if library.isEmpty && app.connections.isEmpty && source == nil && choice == 0 { matrix }
+                if !filtered.isEmpty { Mosaic(rows:filtered,portal:portal,scope:"library") }
+                else if !library.isEmpty || !app.connections.isEmpty || choice != 0 {
+                    Button { choice = 0; source = nil; add() } label: {
+                        Label("此分类暂无影片 · 添加来源",systemImage:"plus.circle").font(Ink.card).padding(16).aurora(Ink.cyan)
+                    }
+                }
+            }.padding(.horizontal,18).padding(.top,16).padding(.bottom,140)
+        }.background(alignment:.top) {
+            ZStack {
+                if let first = all.first { Artwork(movie:first,wide:true).saturation(1.5).blur(radius:22).opacity(0.6) }
+                LinearGradient(colors:[Ink.violet.opacity(0.14),.clear,Ink.black],startPoint:.top,endPoint:.bottom)
+            }.frame(height:360).ignoresSafeArea().allowsHitTesting(false)
+        }.scrollDismissesKeyboard(.interactively).refreshable { await app.refreshLibraries() }
+    }
+
+    private func badge(_ id: String,_ title: String,_ icon: String,_ count: Int,_ active: Bool,_ tint: Color) -> some View {
+        Button {
+            withAnimation(Motion.tick) { source = source == id ? nil:id; choice = 0 }
+        } label: {
+            VStack(alignment:.leading,spacing:7) {
+                HStack(spacing:8) {
+                    Image(systemName:icon).foregroundStyle(tint)
+                    Text(title).lineLimit(1).font(Ink.card)
+                }
+                HStack(spacing:6) {
+                    if active { Pulse() } else { Circle().fill(Ink.dim).frame(width:7,height:7); Text("离线") }
+                    Text("\(count) 部")
+                }.font(.caption.weight(.semibold))
+            }.padding(.horizontal,14).frame(minWidth:110,maxWidth:168,minHeight:74,maxHeight:74,alignment:.leading)
+                .aurora(tint,18).overlay(RoundedRectangle(cornerRadius:18).strokeBorder(source == id ? tint:.clear,lineWidth:1.6))
+        }
+    }
+    private var matrix: some View {
+        VStack(alignment:.leading,spacing:14) {
+            Text("接入你的影院").font(Ink.section)
+            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:12) {
+                ForEach(names.indices,id:\.self) { i in
+                    Button { add(groups[i]) } label: {
+                        VStack(alignment:.leading,spacing:14) {
+                            HStack {
+                                Image(systemName:icons[i]).font(.title2).foregroundStyle(colors[i]).iconButton(46)
+                                Spacer()
+                                Image(systemName:"arrow.up.right").font(.caption.bold())
+                            }
+                            Text(names[i]).font(Ink.card).lineLimit(1).minimumScaleFactor(0.7)
+                        }.padding(16).frame(height:132).aurora(colors[i],22)
+                    }.accessibilityIdentifier("matrix\(i)")
+                }
+            }
+        }
+    }
+}
+
+struct Finder: View {
+    @EnvironmentObject var app: Cinema
+    let portal: Namespace.ID
+    @State private var query = ""
+    @State private var remote = [Movie]()
+    @State private var loading = false
+    @State private var genre: Int?
+    @State private var choice = 0
+    private let genres = ["科幻","悬疑","动作","动画","纪录片","高分经典"]
+    private let icons = ["sparkles","eye.fill","bolt.fill","wand.and.stars","globe.asia.australia.fill","laurel.leading"]
+    private let colors = [Color(rgb:0x417BFF),Color(rgb:0xA368FF),Color(rgb:0xFF5C44),Color(rgb:0xFF62A7),Color(rgb:0x23CAAC),Color(rgb:0xF9AA3B)]
+    private var term: String { query.trimmingCharacters(in:.whitespacesAndNewlines) }
+
+    private var discoveries: [Movie] {
+        var seen = Set<String>()
+        return (app.catalogue + BuiltInSeedCatalog.films).filter { m in
+            guard seen.insert(m.id).inserted else { return false }
+            guard let genre else { return true }
+            if genre == 5 { return (m.rating ?? 0) >= 8 }
+            return m.genres?.contains(where:{ $0.contains(genres[genre]) }) == true
+        }
+    }
+    private var hits: [Movie] {
+        let local = app.catalogue.filter { $0.title.localizedCaseInsensitiveContains(term) || $0.original_title?.localizedCaseInsensitiveContains(term) == true }
+        var seen = Set<String>()
+        return (local.filter { $0.localID != nil } + remote + local).filter { app.matches($0,lens:choice) && seen.insert($0.id).inserted }
+    }
+    var body: some View {
+        VStack(alignment:.leading,spacing:16) {
+            Text("搜索").font(Ink.hero).frame(maxWidth:.infinity,alignment:.leading).accessibilityIdentifier("searchTitle")
+            HStack {
+                Image(systemName:"magnifyingglass").foregroundStyle(Ink.cyan)
+                TextField("搜索影片、剧集和订阅源",text:$query).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    .accessibilityIdentifier("finderField").submitLabel(.search).onSubmit { CinemaKeyboard.dismiss() }
+                if loading { ProgressView() }
+                if !query.isEmpty {
+                    Button { query = "" } label: { Image(systemName:"xmark.circle.fill").frame(width:32,height:40) }
+                        .accessibilityIdentifier("clearSearch")
+                }
+            }.padding(.horizontal,18).frame(height:52).background(Ink.prism).bubble().iridescent()
+                .shadow(color:Ink.cyan.opacity(0.2),radius:14)
+            if term.isEmpty {
+                ScrollView {
+                    VStack(alignment:.leading,spacing:16) {
+                        if let genre {
+                            Button { withAnimation(Motion.tick) { self.genre = nil } } label: {
+                                Label(genres[genre]+"  ·  全部题材",systemImage:"chevron.left").font(Ink.card).padding(12).aurora(colors[genre])
+                            }.accessibilityIdentifier("resetGenre")
+                        } else {
+                            Text("按题材探索").font(Ink.section)
+                            topics
+                            Text("热门发现").font(Ink.section).padding(.top,4)
+                        }
+                        Mosaic(rows:discoveries,portal:portal,scope:"discover")
+                    }.padding(.bottom,140)
+                }.scrollDismissesKeyboard(.interactively)
+            } else {
+                Lenses(choice:$choice)
+                ScrollView {
+                    LazyVStack(alignment:.leading,spacing:12) {
+                        let found = hits
+                        ForEach(found) { m in result(m) }
+                        if found.isEmpty && !loading { Text("暂无匹配影片").foregroundStyle(Ink.secondary) }
+                    }.padding(.bottom,144)
+                }.scrollDismissesKeyboard(.interactively)
+            }
+        }.padding(.horizontal,18).padding(.top,16)
+            .task(id:term) {
+                remote = []; loading = false; choice = 0; genre = nil
+                let q = term
+                guard !q.isEmpty else { return }
+                loading = true
+                try? await Task.sleep(for:.milliseconds(260))
+                if Task.isCancelled { return }
+                var matches = (try? await app.backend?.search(q)) ?? []
+                if matches.isEmpty && !Task.isCancelled { matches = (try? await app.scraper.search(q)) ?? [] }
+                guard !Task.isCancelled else { return }
+                remote = matches
+                loading = false
+            }
+    }
+    private var topics: some View {
+        LazyVGrid(columns:[GridItem(.flexible(),spacing:10),GridItem(.flexible())],spacing:10) {
+            ForEach(genres.indices,id:\.self) { i in
+                Button { withAnimation(Motion.pop) { genre = i } } label: {
+                    HStack {
+                        Text(genres[i]).font(.headline)
+                        Spacer()
+                        Image(systemName:icons[i]).font(.system(size:30,weight:.medium))
+                            .foregroundStyle(.white.opacity(0.78)).shadow(color:colors[i],radius:7)
+                            .rotationEffect(.degrees(-12))
+                    }.padding(.horizontal,16).frame(height:74).aurora(colors[i],19)
+                }.accessibilityIdentifier("genre\(i)")
+            }
+        }
+    }
+    private func result(_ m: Movie) -> some View {
+        HStack(spacing:12) {
+            Button { app.show(m,"result"+m.id) } label: {
+                HStack(spacing:14) {
+                    Artwork(movie:m).frame(width:64,height:96).continuous(12)
+                    VStack(alignment:.leading,spacing:6) {
+                        Text(m.title).font(.headline).lineLimit(1)
+                        if let rating = m.rating { Text(String(format:"★ %.1f",rating)).font(Ink.card).foregroundStyle(Ink.gold) }
+                        Text([m.year.map(String.init),m.genres?.joined(separator:" / ")].compactMap { $0 }.joined(separator:" · "))
+                            .font(.caption).foregroundStyle(Ink.secondary).lineLimit(1)
+                        Tag(source(m))
+                    }
+                    Spacer(minLength:0)
+                }.contentShape(Rectangle())
+            }
+            Button { app.play(m) } label: {
+                Image(systemName:m.referenceOnly ? "plus":"play.fill").font(.callout).iconButton(40).iridescent()
+            }.accessibilityLabel(m.referenceOnly ? "选择播放来源":"快播").accessibilityIdentifier("quick"+m.id)
+        }.padding(10).aurora(m.localID == nil ? Ink.violet.opacity(0.54):Ink.cyan.opacity(0.6),20)
+    }
+    private func source(_ m: Movie) -> String {
+        if app.isSubscription(m) { return app.library[m.id]?.subscription?.live == true ? "直播":"TVBox" }
+        if let row = app.library[m.id] { return app.connections.first { $0.id == row.source }?.label ?? "本地" }
+        return m.displaySource ?? (app.offline ? "影片资料":"在线片库")
+    }
+}

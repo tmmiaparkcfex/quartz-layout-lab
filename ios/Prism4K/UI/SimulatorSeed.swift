@@ -90,6 +90,11 @@ extension Cinema {
         for movie in films.prefix(2) {
             history[Selection(movie:movie).id] = History(time:movie.tmdb_id == 157336 ? 3480:1234,total:8400)
         }
+        // The real collection UI also displays saved, non-playable metadata.
+        // Never create a library stream or a playback counter for those cards.
+        let selection = BuiltInSeedCatalog.films.filter { $0.id != films[0].id }
+        favorites = Set((films + Array(selection.prefix(6))).map(\.id))
+        watched = Set(films.prefix(2).map(\.id))
         guard let url = Bundle.main.url(forResource:"sim-clip",withExtension:"mp4") else { return }
         var clip = Movie(tmdb_id:0,media_type:"movie",title:"Sintel · 本地演示")
         clip.localID = "snapshot-sintel"

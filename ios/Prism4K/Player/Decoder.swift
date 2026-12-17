@@ -72,7 +72,10 @@ actor Decoder {
         try h.option("load-scripts","no")
         try? h.option("ytdl","no")
         try h.option("tls-verify","yes")
-        if source.address.hasPrefix("https://") {
+        if source.subscription {
+            try h.option("access-references","no")
+            try h.option("demuxer-lavf-o","protocol_whitelist=[prism]")
+        } else if source.address.hasPrefix("https://") {
             // Direct HLS only. Never open embedded local files, scripts, or playlist handlers.
             try h.option("demuxer-lavf-o","protocol_whitelist=[https,tls,tcp,crypto]")
             try h.option("access-references","no")

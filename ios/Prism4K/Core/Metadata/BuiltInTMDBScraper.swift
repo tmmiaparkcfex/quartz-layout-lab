@@ -41,11 +41,16 @@ struct BuiltInTMDBScraper {
         let title = r.str("title","name")
         guard let id = Int(r.str("id")), id > 0, !title.isEmpty, ["movie","tv"].contains(type) else { return nil }
         var m = Movie(tmdb_id:id,media_type:type,title:title)
+        m.catalogSource = "tmdb"
         m.original_title = r.str("original_title","original_name")
         m.year = Int(r.str("release_date","first_air_date").prefix(4))
         m.rating = Double(r.str("vote_average"))
         m.overview = r.str("overview")
         m.genres = r.rows("genres").map { $0.str("name") }
+        if m.genres?.isEmpty != false {
+            let names = [878:"科幻",10765:"科幻",28:"动作",10759:"动作",9648:"悬疑",16:"动画",99:"纪录片",12:"冒险",18:"剧情",35:"喜剧",80:"犯罪",53:"惊悚",14:"奇幻",10749:"爱情",27:"恐怖"]
+            m.genres = (r["genre_ids"] as? [Int])?.compactMap { names[$0] }
+        }
         m.poster_url = image(r.str("poster_path"),"w780")
         m.backdrop_url = image(r.str("backdrop_path"),"w1280")
         return m
@@ -88,7 +93,7 @@ struct BuiltInTMDBScraper {
         return try await complete(found,media:media)
     }
     func detail(_ item: Movie,season: Int = 1) async throws -> Movie {
-        guard item.tmdb_id > 0, ["tv","movie"].contains(item.media_type) else { throw PrismError.denied }
+        guard item.doubanID == nil, item.tmdb_id > 0, ["tv","movie"].contains(item.media_type) else { throw PrismError.denied }
         let base = "\(item.media_type)/\(item.tmdb_id)"
         let path = "MetadataCache/\(item.media_type)-\(item.tmdb_id)-\(season).json"
         if let hit: Movie = cache.load(path), hit.id == "\(item.media_type)-\(item.tmdb_id)" { return hit }

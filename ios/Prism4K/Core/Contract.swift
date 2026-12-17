@@ -89,17 +89,22 @@ struct Movie: Codable, Identifiable {
     var has_magnet: Bool?
     var magnet_seeders: Int?
     // Local identities are injected only by Library. Never trust them from the API.
+    var catalogSource: String?
+    var doubanID: Int?
     var localID: String? = nil
     var fileSeason: Int?
     var fileEpisode: Int?
     enum CodingKeys: String, CodingKey {
+        case catalogSource, doubanID
         case tmdb_id, media_type, title, original_title, logo_url, backdrop_url, poster_url
         case aura_colors, year, rating, genres, best_spec, overview, seasons, cast, recommendations
         case alive_4k_count, has_magnet, magnet_seeders, has_magnet_fallback, similar
     }
-    var id: String { localID ?? "\(media_type)-\(tmdb_id)" }
+    var id: String { localID ?? doubanID.map { "douban-\(media_type)-\($0)" } ?? "\(media_type)-\(tmdb_id)" }
     var eligible: Bool {
-        guard ["movie","tv"].contains(media_type), tmdb_id > 0 else { return false }
+        guard ["movie","tv"].contains(media_type) else { return false }
+        if let doubanID { return doubanID > 0 && tmdb_id == 0 }
+        guard tmdb_id > 0 else { return false }
         // v1 cards without counters have already been filtered by the home/search service.
         if let count = alive_4k_count, count <= 0 {
             return (magnet_seeders ?? 0) >= 10 || ((has_magnet == true || has_magnet_fallback == true) && magnet_seeders == nil)
@@ -251,14 +256,14 @@ struct PrismAPI {
         return (page.items ?? page.results ?? []).filter(\.eligible)
     }
     func detail(_ m: Movie) async throws -> Movie {
-        guard m.eligible, m.localID == nil else { throw PrismError.malformed }
+        guard !m.referenceOnly, m.eligible, m.localID == nil else { throw PrismError.malformed }
         let data = try await PrivateHTTP.fetch(request("media/\(m.media_type)/\(m.tmdb_id)"))
         let row = try JSONDecoder().decode(Movie.self, from: data)
         guard row.id == m.id else { throw PrismError.malformed }
         return row
     }
     func resolve(_ r: ResolveRequest) async throws -> Resolution {
-        guard r.item.movie.localID == nil else { throw PrismError.denied }
+        guard !r.item.movie.referenceOnly, r.item.movie.localID == nil else { throw PrismError.denied }
         let data = try await PrivateHTTP.fetch(request("play/resolve", body: JSONEncoder().encode(r)))
         return try JSONDecoder().decode(Resolution.self, from: data)
     }

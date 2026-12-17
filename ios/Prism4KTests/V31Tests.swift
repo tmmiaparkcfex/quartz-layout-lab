@@ -85,7 +85,7 @@ final class V31Tests: XCTestCase {
     }
     func testTVBoxDataOnlyAndFiltering() throws {
         let bytes = Data(##"{"sites":[{"type":3,"api":"csp_Unsafe","ext":"https://host.invalid/plugin.jar"}],"vod_list":[{"vod_name":"Prism 4K","vod_pic":"https://host.invalid/wrong.jpg","vod_play_url":"1$https://v.invalid/a.mp4#2$https://pan.quark.cn/s/share1#3$file:///etc/passwd#4$javascript:bad#5$https://host.invalid/a.js"}],"lives":[{"channels":[{"name":"News","urls":["https://v.invalid/news.m3u8"]}]}]}"##.utf8)
-        let rows = try BuiltInTVBoxImporter().extract(bytes)
+        let rows = try BuiltInTVBoxImporter(require4K:true).extract(bytes)
         XCTAssertEqual(rows.count,2)
         XCTAssertEqual(rows.last?.drive,.quark)
         XCTAssertEqual(try BuiltInTVBoxImporter(require4K:false).extract(bytes).count,3)

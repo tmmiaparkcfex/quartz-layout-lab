@@ -140,10 +140,23 @@ final class ArtworkCache: @unchecked Sendable {
     init() { images.totalCostLimit = 80*1024*1024 }
     // Decode just the initial stage and first visible rail from disk. Never
     // start a download here or do synchronous I/O in a scrolling View.body.
+    func firstFrame(_ home: Home,cache: EngineCache) -> Home {
+        prime(home,cache:cache)
+        guard let first = home.hero_banners.first ?? home.shelves.first?.items.first else { return BuiltInSeedCatalog.home }
+        let link = first.poster_url ?? first.backdrop_url ?? ""
+        if BuiltInSeedCatalog.names.contains(link) || images.object(forKey:(first.id+link+"small") as NSString) != nil { return home }
+        // Keep valid metadata, even if the image cache was evicted or corrupt.
+        // Show an illustrated stage immediately, with cached rows still below.
+        var result = home
+        var seen = Set<String>()
+        result.hero_banners = (BuiltInSeedCatalog.home.hero_banners + home.hero_banners).filter { seen.insert($0.id).inserted }
+        result.shelves = BuiltInSeedCatalog.home.shelves + home.shelves.filter { !$0.id.hasPrefix("seed-") }
+        return result
+    }
     func prime(_ home: Home,cache: EngineCache) {
         func load(_ link: String?,key: String,limit: Int) {
             guard images.object(forKey:key as NSString) == nil, let link, let url = URL(string:link),
-                  url.scheme == "https", url.host == "image.tmdb.org", Endpoint.valid(url),
+                  url.scheme == "https", (url.host == "image.tmdb.org" || PublicDiscovery.cover(url)), Endpoint.valid(url),
                   let data = try? Data(contentsOf:cache.url("MetadataCache/Art/"+link.fingerprint)),
                   data.count <= 12_582_912 else { return }
             _ = try? decode(data,key,limit)
@@ -168,7 +181,7 @@ final class ArtworkCache: @unchecked Sendable {
         req.allHTTPHeaderFields = headers
         let cache = EngineCache()
         let path = "MetadataCache/Art/"+url.absoluteString.fingerprint
-        let persist = headers.isEmpty && url.host == "image.tmdb.org"
+        let persist = headers.isEmpty && url.query == nil && (url.host == "image.tmdb.org" || PublicDiscovery.cover(url))
         if persist, let saved = try? Data(contentsOf:cache.url(path)), let pic = try? decode(saved,key,maxPixels) { return pic }
         let bytes = try await Transport().data(req,limit:12_582_912)
         try Task.checkCancellation()
@@ -177,6 +190,11 @@ final class ArtworkCache: @unchecked Sendable {
         return pic
     }
 
+    func channel(_ url: URL,_ key: String) async throws -> UIImage {
+        if let hit = images.object(forKey:key as NSString) { return hit }
+        let bytes = try await SubscriptionHTTP().get(url,limit:2_097_152).data
+        return try decode(bytes,key,600)
+    }
     private func decode(_ bytes: Data,_ key: String,_ maxPixels: Int) throws -> UIImage {
         let config: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,
                                       kCGImageSourceShouldCacheImmediately:true,kCGImageSourceThumbnailMaxPixelSize:maxPixels]
@@ -214,11 +232,17 @@ struct Artwork: View {
     @State private var colors = [Color]()
     private var link: String { overrideURL ?? (wide ? movie.backdrop_url : movie.poster_url) ?? movie.poster_url ?? movie.backdrop_url ?? "" }
     private var key: String { movie.id+link+(wide ? "wide":"small") }
+    private var bundled: UIImage? {
+        guard overrideURL == nil else { return nil }
+        if BuiltInSeedCatalog.names.contains(link) { return UIImage(named:link+".jpg") }
+        guard let name = BuiltInSeedCatalog.films.first(where:{ $0.tmdb_id == movie.tmdb_id && $0.media_type == movie.media_type })?.poster_url else { return nil }
+        return UIImage(named:name+".jpg")
+    }
     var body: some View {
         GeometryReader { geo in
             ZStack {
                 Ink.pad
-                if let image = ArtworkCache.shared.images.object(forKey:key as NSString) ?? image {
+                if let image = ArtworkCache.shared.images.object(forKey:key as NSString) ?? image ?? bundled {
                     Image(uiImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height,alignment:alignTop ? .top:.center).clipped()
                 } else {
                     RadialGradient(colors:[Ink.cyan.opacity(0.18),Ink.pad],center:.topLeading,startRadius:0,endRadius:geo.size.height)
@@ -240,6 +264,11 @@ struct Artwork: View {
         .task(id:key) {
             image = nil
             colors = (movie.aura_colors ?? []).compactMap { Int($0.trimmingCharacters(in:CharacterSet(charactersIn:"#")),radix:16).map { Color(rgb:$0) } }
+            if let video = app.library[movie.id]?.subscription, let url = video.logo, link == url.absoluteString {
+                guard let pic = try? await ArtworkCache.shared.channel(url,key), !Task.isCancelled else { return }
+                image = pic
+                return
+            }
             guard let url = URL(string:link), url.scheme == "https" || URL(string:app.api.base)?.sameOrigin(url) == true else { return }
             var headers = [String:String]()
             if let entry = app.library[movie.id], link == entry.movie.poster_url { headers = entry.artHeaders }
@@ -316,7 +345,8 @@ struct CrystalSlider: View {
 struct CrystalToggle: View {
     let label: String
     @Binding var on: Bool
-    init(_ label: String,isOn: Binding<Bool>) { self.label = label; _on = isOn }
+    let compact: Bool
+    init(_ label: String,isOn: Binding<Bool>,compact: Bool = false) { self.label = label; _on = isOn; self.compact = compact }
     var body: some View {
         Button {
             Motion.magneticTick.fire()
@@ -329,7 +359,10 @@ struct CrystalToggle: View {
                     .frame(width:42,height:24)
                     .overlay { Circle().fill(.white).padding(2.5).shadow(radius:2,y:1).offset(x:on ? 9:-9) }
                     .shadow(color:on ? Ink.cyan.opacity(0.46):.clear,radius:7)
-            }.padding(11).background(on ? Ink.cyan.opacity(0.10):.clear).pane(16)
+            }.padding(11).contentShape(Rectangle())
+                .background {
+                    if !compact { Color.clear.background(on ? Ink.cyan.opacity(0.10):.clear).pane(16) }
+                }
         }.buttonStyle(.plain).accessibilityValue(on ? "开启":"关闭")
     }
 }

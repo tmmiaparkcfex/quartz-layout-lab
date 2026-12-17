@@ -36,7 +36,7 @@ struct HomeSnapshot {
     }
 }
 
-private extension Movie {
+extension Movie {
     var forDisk: Movie {
         // Do not serialize userinfo, access/signature queries or fragments,
         // including those in nested credits, recommendations and episode art.
@@ -47,7 +47,7 @@ private extension Movie {
         }
         var m = self
         m.logo_url = art(logo_url)
-        m.poster_url = art(poster_url)
+        if !BuiltInSeedCatalog.names.contains(poster_url ?? "") { m.poster_url = art(poster_url) }
         m.backdrop_url = art(backdrop_url)
         m.cast = cast?.map { var c = $0; c.profile_url = art(c.profile_url); return c }
         m.seasons = seasons?.map { s in
@@ -92,6 +92,8 @@ private extension Home {
 }
 
 @MainActor final class HomeFeed {
+    private let seed: Home
+    init(seed: Home = Home(hero_banners:[],shelves:[])) { self.seed = seed }
     typealias Publish = (Home,Bool) -> Void
     private var generation = UUID()
     private var scope: String?
@@ -103,16 +105,17 @@ private extension Home {
 
     // Called synchronously from Cinema's initializer, before SwiftUI builds
     // the first view or launches .task (including any library refresh).
-    func restore(_ snapshot: HomeSnapshot, publish: Publish) {
+    func restore(_ snapshot: HomeSnapshot, prepare: (Home) -> Home = { $0 },publish: Publish) {
         generation = UUID()
         scope = snapshot.service
-        current = snapshot.read() ?? Home(hero_banners:[],shelves:[])
+        current = prepare(snapshot.read() ?? seed)
         publish(current,true)
     }
 
     @discardableResult
     func refresh(_ snapshot: HomeSnapshot, server: @escaping @Sendable () async -> Home?,
-                 collection: @escaping @Sendable (Int) async -> Shelf?, publish: Publish) async -> Bool {
+                 collection: @escaping @Sendable (Int) async -> Shelf?,
+                 discovery: (@Sendable (String) async -> Shelf?)? = nil, publish: Publish) async -> Bool {
         if scope != snapshot.service { restore(snapshot,publish:publish) }
         let token = UUID()
         generation = token
@@ -124,7 +127,13 @@ private extension Home {
         return await withTaskGroup(of:Update.self) { group in
             group.addTask { .server(await server()) }
             for i in BuiltInTMDBScraper.collections.indices {
-                group.addTask { .lane(i,await collection(i)) }
+                group.addTask {
+                    if let shelf = await collection(i), !shelf.items.isEmpty { return .lane(i,shelf) }
+                    if let discovery, i == 0 || i == 2, !Task.isCancelled {
+                        return .lane(i,await discovery(i == 2 ? "tv":"movie"))
+                    }
+                    return .lane(i,nil)
+                }
             }
             for await update in group {
                 guard token == generation, !Task.isCancelled else { group.cancelAll(); return false }
@@ -138,14 +147,29 @@ private extension Home {
                 }
                 // Never let completion order decide priority: fresh backend >
                 // indexed TMDB lanes > missing slots from this service only.
-                let live = backend.shelves + lanes.keys.sorted().compactMap { lanes[$0] }
-                var next = Home(hero_banners:backend.hero_banners,shelves:live + stale.shelves).normalized
+                let fresh = lanes.keys.sorted().compactMap { lanes[$0] }
+                let live = backend.shelves + fresh
+                let replaced = Set(fresh.map(\.id))
+                let prior = stale.shelves.filter { lane in
+                    guard lane.id.hasPrefix("douban-") else { return true }
+                    let slot = lane.id == "douban-tv" ? 2:0
+                    return lanes[slot] == nil || replaced.contains(lane.id)
+                }
+                var next = Home(hero_banners:backend.hero_banners,shelves:live + prior).normalized
                 if next.hero_banners.isEmpty {
                     // Keep the visible poster steady during out-of-order
                     // lane arrival; don't start five competing logo requests.
                     let heroes = Home(hero_banners:live.flatMap(\.items),shelves:[]).normalized.hero_banners
                     fallbackHeroes = Array(heroes.prefix(8))
                     next.hero_banners = current.hero_banners.isEmpty ? fallbackHeroes : current.hero_banners
+                }
+                if !seed.isEmpty {
+                    var seen = Set(next.shelves.filter { !$0.id.hasPrefix("seed-") }.flatMap(\.items).map(\.id))
+                    next.shelves = next.shelves.filter { !$0.id.hasPrefix("seed-") }
+                    for row in seed.shelves where !next.shelves.contains(where:{ $0.title == row.title }) {
+                        let extra = row.items.filter { seen.insert($0.id).inserted }
+                        if !extra.isEmpty { next.shelves.append(Shelf(id:row.id,title:row.title,items:extra)) }
+                    }
                 }
                 current = next
                 publish(next,offline)

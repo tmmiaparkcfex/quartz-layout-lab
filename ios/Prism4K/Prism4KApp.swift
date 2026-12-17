@@ -25,6 +25,7 @@ import UIKit
     }
 }
 
+struct ImportFailure: Error { let detail: String }
 struct History: Codable {
     var time: Double
     var total: Double
@@ -45,11 +46,15 @@ struct FocusCard {
     @Published var library = [String:LibraryEntry]()
     @Published var connections = Vault.read([Connection].self,"sources") ?? []
     @Published var online = Set<String>()
+    @Published var addingChoices: [Connection.Kind]?
     @Published var addingKind: Connection.Kind?
     @Published var adding = false
     @Published var sourceGuide = false
     @Published var showService = false
     @Published var binding = false
+    @Published var initialDrive: Drive?
+    @Published var importNotice: String?
+    @Published var watched = Set(UserDefaults.standard.stringArray(forKey:"watched") ?? [])
     @Published var drives = Drives.bound
     @Published var detail: FocusCard?
     @Published var preview: FocusCard?
@@ -60,6 +65,7 @@ struct FocusCard {
     @Published var working = false
     @Published var reclaimed: Int64 = 0
     @Published var occupied: Int64 = 0
+    @Published var favoriteCards: [Movie] = []
     @Published var favorites = Set(UserDefaults.standard.stringArray(forKey:"favorites") ?? [])
     @Published var history = (try? JSONDecoder().decode([String:History].self,from:UserDefaults.standard.data(forKey:"history") ?? Data())) ?? [:]
 
@@ -73,7 +79,7 @@ struct FocusCard {
     private var ingest = [String:Task<Void,Never>]()
     private var warming = Set<String>()
     private let pipeline = LibraryIngest()
-    private let feed = HomeFeed()
+    private let feed = HomeFeed(seed:BuiltInSeedCatalog.home)
     private var libraryRefresh = UUID()
     private var refreshID = UUID()
     private var revisions = [String:UUID]()
@@ -82,9 +88,8 @@ struct FocusCard {
         return api
     }
     var scraper: BuiltInTMDBScraper {
-        let personal = Vault.read(String.self,"tmdb") ?? ""
         let built = Bundle.main.object(forInfoDictionaryKey:"PrismMovieKey") as? String ?? ""
-        return BuiltInTMDBScraper(key:personal.isEmpty ? built:personal)
+        return BuiltInTMDBScraper(key:built)
     }
     var danmaku: BuiltInDanmakuEngine {
         BuiltInDanmakuEngine(api:backend,custom:Vault.read(String.self,"danmu") ?? "")
@@ -95,7 +100,7 @@ struct FocusCard {
     func isSubscription(_ m: Movie) -> Bool { library[m.id]?.subscription != nil }
     func mayEnrich(_ m: Movie) -> Bool {
         guard let row = library[m.id] else { return m.localID == nil }
-        return connections.first { $0.id == row.source }?.enrich ?? true
+        return row.subscription?.live != true && (connections.first { $0.id == row.source }?.enrich ?? true)
     }
     func preheat(_ m: Movie) {
         Task(priority:.background) { await warm(m) }
@@ -111,8 +116,10 @@ struct FocusCard {
         defer { warming.remove(item.key.slot) }
         let captions = subtitles, comments = danmaku
         async let sub = captions.warm(item)
-        async let dm = comments.load(item.key)
-        _ = await (sub,dm)
+        if UserDefaults.standard.object(forKey:"comments.enabled") as? Bool != false {
+            _ = await comments.load(item.key)
+        }
+        _ = await sub
     }
     func switchPart(_ part: Selection) {
         guard part.movie.localID != nil else { playing = part; return }
@@ -130,7 +137,15 @@ struct FocusCard {
     }
     private let homeCache: EngineCache
     init(homeCache: EngineCache = EngineCache()) {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-PrismColdOffline") {
+            self.homeCache = EngineCache(root:FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        } else { self.homeCache = homeCache }
+        #else
         self.homeCache = homeCache
+        #endif
+        favoriteCards = homeCache.load("MetadataCache/favorites.json") ?? []
+        watched.formUnion(history.keys.compactMap { $0.split(separator:":").first.map(String.init) })
         boot()
     }
 
@@ -139,16 +154,17 @@ struct FocusCard {
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-PrismUITest") { seedForSnapshots(); return }
         #endif
-        feed.restore(HomeSnapshot(cache:homeCache,service:api.base)) { value,disconnected in
+        feed.restore(HomeSnapshot(cache:homeCache,service:api.base),prepare:{
+            ArtworkCache.shared.firstFrame($0,cache:homeCache)
+        }) { value,disconnected in
             home = value
             offline = disconnected
-            ArtworkCache.shared.prime(value,cache:homeCache)
         }
         loading = home.hero_banners.isEmpty && home.shelves.isEmpty
     }
     func start() async {
         #if DEBUG && targetEnvironment(simulator)
-        if ProcessInfo.processInfo.arguments.contains("-PrismUITest") { return }
+        if ProcessInfo.processInfo.arguments.contains("-PrismUITest") || ProcessInfo.processInfo.arguments.contains("-PrismColdOffline") { return }
         #endif
         async let usage: Void = stats()
         async let refreshed: Void = refreshLibraries()
@@ -165,7 +181,7 @@ struct FocusCard {
             try? await service.home()
         },collection:{ index in
             await source.collection(index)
-        }) { value,disconnected in
+        },discovery:{ await PublicDiscovery().hot($0) }) { value,disconnected in
             home = value
             offline = disconnected
         }
@@ -205,15 +221,23 @@ struct FocusCard {
         }
     }
     func add(_ c: Connection) async throws {
-        let entries = try await c.fetch()
+        let entries: [LibraryEntry]
+        var summary: String?
+        if c.kind == .tvbox {
+            let (report,rows) = try await c.subscriptionResult()
+            guard !rows.isEmpty else { throw ImportFailure(detail:report.message) }
+            entries = rows
+            summary = report.message
+        } else { entries = try await c.fetch() }
         try Task.checkCancellation()
         try Vault.store(connections + [c],"sources")
         connections.append(c)
         install(c,entries)
+        importNotice = summary
         if c.kind == .tvbox, c.sync == true {
             Task {
                 do {
-                    let total = try await BuiltInTVBoxImporter(require4K:c.require4K ?? true).sync(entries.compactMap(\.subscription),api:api)
+                    let total = try await BuiltInTVBoxImporter(require4K:c.require4K ?? false).sync(entries.compactMap(\.subscription),api:api)
                     notice("已同步 · 服务端共 \(total) 个订阅")
                 } catch { notice("已在本机添加，未同步到影片服务") }
             }
@@ -241,7 +265,7 @@ struct FocusCard {
         online.insert(c.id)
         guard c.enrich != false else { return }
         let source = scraper, owner = c.id, pipeline = self.pipeline
-        let movies = rows.map(\.movie)
+        let movies = rows.filter { $0.subscription?.live != true }.map(\.movie)
         ingest[owner] = Task(priority:.utility) { [weak self] in
             await pipeline.run(movies,scraper:source,publish:{ [weak self] movie in
                 guard let self, !Task.isCancelled, self.revisions[owner] == token,
@@ -263,6 +287,13 @@ struct FocusCard {
     func favorite(_ m: Movie) {
         Motion.magneticTick.fire()
         if !favorites.insert(m.id).inserted { favorites.remove(m.id) }
+        favoriteCards.removeAll { $0.id == m.id }
+        if favorites.contains(m.id), m.localID == nil {
+            var card = m.forDisk
+            card.seasons = nil; card.cast = nil; card.recommendations = nil; card.similar = nil
+            favoriteCards.append(card)
+        }
+        homeCache.save(favoriteCards,"MetadataCache/favorites.json")
         UserDefaults.standard.set(Array(favorites),forKey:"favorites")
     }
     func resume(_ m: Movie) -> Selection? {
@@ -272,6 +303,9 @@ struct FocusCard {
         return Selection(movie:m).parts.first { $0.season == h.season && $0.episode?.number == h.episode }
     }
     func save(_ item: Selection,at t: Double,total: Double,ended: Bool = false) {
+        if (ended || t > 0) && watched.insert(item.movie.id).inserted {
+            UserDefaults.standard.set(Array(watched),forKey:"watched")
+        }
         if ended || (total > 0 && t >= total - 1) { history.removeValue(forKey:item.id) }
         else if t > 0 { history[item.id] = History(time:t,total:total,season:item.season,episode:item.episode?.number) }
         if let data = try? JSONEncoder().encode(history) { UserDefaults.standard.set(data,forKey:"history") }
@@ -288,8 +322,8 @@ struct FocusCard {
             notice(drive.name+" · 暂无分享接收权限，可从官方应用保存后导入",seconds:3)
             return
         }
-        if m.localID == nil && offline {
-            if let local = wall.first(where:{ $0.tmdb_id == m.tmdb_id && $0.media_type == m.media_type }) { play(local) }
+        if m.localID == nil && (offline || m.referenceOnly) {
+            if let local = wall.first(where:{ m.tmdb_id > 0 && $0.tmdb_id == m.tmdb_id && $0.media_type == m.media_type }) { play(local) }
             else { withAnimation(Motion.stage) { sourceGuide = true } }
             return
         }

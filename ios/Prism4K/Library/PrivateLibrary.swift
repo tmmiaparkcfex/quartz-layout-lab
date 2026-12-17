@@ -36,20 +36,25 @@ struct Connection: Codable, Identifiable {
         default: [:]
         }
     }
+    func subscriptionResult() async throws -> (TVBoxReport,[LibraryEntry]) {
+        let importer = BuiltInTVBoxImporter(require4K:require4K ?? false)
+        let report = try await importer.report(address)
+        let entries = report.videos.map { video -> LibraryEntry in
+            let input: LibraryInput
+            if let drive = video.drive { input = .share(drive,video.url) }
+            else if video.playlist || (video.live && !VideoChoice.supports(video.url.lastPathComponent)) { input = .hls(video.url) }
+            else { input = .subscription(video.url) }
+            var item = entry(video.url.absoluteString,video.name,input,poster:video.logo)
+            item.subscription = video
+            return item
+        }
+        return (report,entries)
+    }
     func fetch() async throws -> [LibraryEntry] {
         if kind == .tvbox {
-            let importer = BuiltInTVBoxImporter(require4K:require4K ?? true)
-            let rows = try await importer.load(address)
-            guard !rows.isEmpty else { throw PrismError.empty }
-            return rows.map { video in
-                let input: LibraryInput
-                if let drive = video.drive { input = .share(drive,video.url) }
-                else if video.url.pathExtension.lowercased() == "m3u8" { input = .hls(video.url) }
-                else { input = .http(DirectStreamTicket(url:video.url,trustedBridge:Endpoint.isLocal(video.url) ? video.url:nil)) }
-                var item = entry(video.url.absoluteString,video.name,input)
-                item.subscription = video
-                return item
-            }
+            let (_,entries) = try await subscriptionResult()
+            guard !entries.isEmpty else { throw PrismError.empty }
+            return entries
         }
         if pan {
             let folder = address.isEmpty ? "0" : address
@@ -220,7 +225,7 @@ struct LibraryEntry {
 }
 enum LibraryInput {
     case local(Data,String), http(DirectStreamTicket), smb(SMB2Manager,String), pan(String,String)
-    case share(Drive,URL), hls(URL)
+    case share(Drive,URL), hls(URL), subscription(URL)
     #if DEBUG && targetEnvironment(simulator)
     case fixture(URL)
     #endif
@@ -230,9 +235,12 @@ enum LibraryInput {
         case .fixture(let url): return MediaInput(address:url.path)
         #endif
         case .share: throw PrismError.unsupported
+        case .subscription(let url): return try await SubscriptionMedia.progressive(url)
         case .hls(let url):
-            guard url.scheme == "https", !Endpoint.isLocal(url) else { throw PrismError.denied }
-            return MediaInput(address:url.absoluteString)
+            let stream = SubscriptionMedia(url)
+            let file = BlockFile(size:Int64.max) { _ in try await stream.next() }
+            file.sequential = true
+            return MediaInput(address:"prism://video",file:file,subscription:true)
         case .local(let data, let name):
             let lease = try AccessLease(data)
             let url = lease.url.hasDirectoryPath ? lease.url.appendingPathComponent(name) : lease.url

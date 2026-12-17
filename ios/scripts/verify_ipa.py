@@ -5,6 +5,7 @@ import struct
 import sys
 import uuid
 import zipfile
+from pathlib import Path
 from dataclasses import dataclass, field
 
 APP = "Payload/Prism4K.app"
@@ -112,6 +113,18 @@ def closure(images):
 def verify(ipa):
     images = {}
     with zipfile.ZipFile(ipa) as z:
+        info = plistlib.loads(z.read(APP + "/Info.plist"))
+        if (info["CFBundleShortVersionString"], info["CFBundleVersion"]) != ("3.3.0", "33"):
+            raise ValueError("unexpected release version")
+        if info["NSAppTransportSecurity"] != {"NSAllowsLocalNetworking": True}:
+            raise ValueError("unexpected transport security policy")
+        if z.read(APP + "/Anime4K.glsl") != (Path(__file__).parents[1] / "Prism4K/Player/Anime4K.glsl").read_bytes():
+            raise ValueError("shader does not match source")
+        for i in range(12):
+            name = f"prism-art-{i}.jpg"
+            content = z.read(APP + "/" + name)
+            if not content.startswith(b"\xff\xd8") or content != (Path(__file__).parents[1] / "Seed" / name).read_bytes():
+                raise ValueError(f"{name}: incorrect artwork")
         if len(set(n.casefold() for n in z.namelist())) != len(z.namelist()):
             raise ValueError("duplicate or case-conflicting ZIP entries")
         for name in z.namelist():

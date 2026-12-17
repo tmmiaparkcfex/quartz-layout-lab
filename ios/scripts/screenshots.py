@@ -26,3 +26,8 @@ for name in expected:
     seen.add(digest)
     print(name, width, height, digest)
     shutil.copyfile(src, out / (name + ".png"))
+
+cold = [a for a in attachments if "Cold-offline-bundled" in a["suggestedHumanReadableName"]]
+if len(cold) != 1:
+    raise SystemExit("missing or ambiguous offline cold-install proof")
+shutil.copyfile(root / cold[0]["exportedFileName"], "Cold-offline-bundled.png")

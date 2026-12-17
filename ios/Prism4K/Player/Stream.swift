@@ -81,6 +81,7 @@ struct MediaInput {
     var lease: AccessLease?
     #endif
     var file: BlockFile?
+    var subscription = false
     static func remote(_ block: BlockFile) -> Self { Self(address:"prism://video", file:block) }
     static func open(_ ticket: DirectStreamTicket) async throws -> Self {
         let (_,size) = try await RangedHTTP.read(ticket,0..<1)
@@ -95,6 +96,7 @@ struct MediaInput {
 final class BlockFile: @unchecked Sendable {
     static let length: Int64 = 2 * 1024 * 1024
     let size: Int64
+    var sequential = false
     let fetch: (Range<Int64>) async throws -> Data
     init(size: Int64, fetch: @escaping (Range<Int64>) async throws -> Data) { self.size = size; self.fetch = fetch }
 
@@ -108,6 +110,7 @@ final class BlockFile: @unchecked Sendable {
                 guard let ptr, let bytes else { return -1 }
                 return Cursor.value(ptr).read(bytes,length)
             }
+            if !source.sequential {
             info.pointee.seek_fn = { ptr, pos in
                 guard let ptr, pos >= 0 else { return -1 }
                 let cursor = Cursor.value(ptr)
@@ -115,6 +118,7 @@ final class BlockFile: @unchecked Sendable {
                 return cursor.seek(pos) ? pos : -1
             }
             info.pointee.size_fn = { ptr in ptr.map { Cursor.value($0).source.size } ?? -1 }
+            }
             info.pointee.cancel_fn = { ptr in if let ptr { Cursor.value(ptr).cancel() } }
             info.pointee.close_fn = { ptr in
                 if let ptr { Unmanaged<Cursor>.fromOpaque(ptr).takeRetainedValue().cancel() }
@@ -172,14 +176,14 @@ final class BlockFile: @unchecked Sendable {
             pending = Task.detached(priority:ahead ? .utility : .userInitiated) { [source,weak self] in
                 guard !Task.isCancelled else { return }
                 let data = try? await source.fetch(range)
-                self?.complete(data?.count == range.count ? data : nil, token:token, ahead:ahead)
+                self?.complete(source.sequential || data?.count == range.count ? data : nil, token:token, ahead:ahead)
             }
         }
         private func complete(_ bytes: Data?, token: UInt64, ahead: Bool) {
             signal.lock(); defer { signal.unlock() }
             guard !stopped, generation == token else { return }
             pending = nil
-            if bytes == nil && ahead { incoming = nil } else { incoming?.bytes = bytes }
+            if bytes == nil && ahead && !source.sequential { incoming = nil } else { incoming?.bytes = bytes }
             signal.broadcast()
         }
         func read(_ out: UnsafeMutablePointer<CChar>, _ count: UInt64) -> Int64 {
@@ -195,6 +199,7 @@ final class BlockFile: @unchecked Sendable {
                 guard let block = incoming else { continue } // failed lookahead: retry on demand
                 incoming = nil
                 guard block.start == offset, let data = block.bytes else { return -1 }
+                if source.sequential && data.isEmpty { return 0 }
                 start = block.start
                 payload = data
             }

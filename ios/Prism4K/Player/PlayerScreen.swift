@@ -89,6 +89,7 @@ struct PlayerScreen: View {
                 }
             }.frame(width:geo.size.width,height:geo.size.height)
         }
+        .keyboardHost()
         .persistentSystemOverlays(.hidden)
         .onAppear { reveal() }
         .onDisappear { hideTask?.cancel(); UIScreen.main.brightness = originalLight; player.stop() }

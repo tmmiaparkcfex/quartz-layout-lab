@@ -21,6 +21,77 @@ final class Screenshots: XCTestCase {
         return Double(energy)/Double(bytes.count)
     }
 
+    @MainActor func testColdOfflineLibraryAndKeyboard() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["-PrismColdOffline","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
+        app.launch()
+        defer { app.terminate() }
+        func find(_ id: String) -> XCUIElement {
+            app.descendants(matching:.any).matching(identifier:id).firstMatch
+        }
+        func press(_ id: String) {
+            let item = find(id)
+            XCTAssertTrue(item.waitForExistence(timeout:8),id)
+            Thread.sleep(forTimeInterval:0.65)
+            XCTAssertTrue(item.isHittable,id)
+            item.tap()
+        }
+        let hero = find("heroTouch")
+        XCTAssertTrue(hero.waitForExistence(timeout:12))
+        XCTAssertEqual(hero.label,"星际穿越")
+        Thread.sleep(forTimeInterval:0.9)
+        let shot = XCUIScreen.main.screenshot()
+        XCTAssertGreaterThan(try sharpness(shot.image),3)
+        let proof = XCTAttachment(screenshot:shot)
+        proof.name = "Cold-offline-bundled"
+        proof.lifetime = .keepAlways
+        add(proof)
+        press("play")
+        press("guideClose")
+        press("orbit")
+        press("star1")
+        for i in 0..<4 { XCTAssertTrue(find("matrix\(i)").waitForExistence(timeout:6)) }
+        press("matrix0")
+        XCTAssertTrue(find("filter4K").waitForExistence(timeout:6))
+        XCTAssertEqual(find("filter4K").value as? String,"关闭")
+        press("sourceClose")
+        press("orbit")
+        press("star2")
+        press("finderField")
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout:8))
+        XCTAssertGreaterThan(keyboard.frame.height,120)
+        XCTAssertTrue(find("keyboardDone").waitForExistence(timeout:5))
+        XCTAssertEqual(app.buttons.matching(identifier:"keyboardDone").count,1)
+        // Blank header space, not Return, toolbar, a button, or a swipe.
+        let field = find("finderField")
+        field.coordinate(withNormalizedOffset:CGVector(dx:0.7,dy:0)).withOffset(CGVector(dx:0,dy:-38)).tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout:5))
+        press("genre0")
+        press("resetGenre")
+        press("finderField")
+        XCTAssertTrue(keyboard.waitForExistence(timeout:8))
+        field.typeText("interstellar")
+        press("keyboardDone")
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout:5))
+        press("quickmovie-157336")
+        press("guideClose")
+        press("clearSearch")
+        XCTAssertTrue(find("genre5").waitForExistence(timeout:5))
+        press("orbit")
+        press("star3")
+        press("pass0")
+        press("bindBack")
+        press("bindClose")
+        app.swipeUp()
+        press("advanced")
+        XCTAssertTrue(app.staticTexts["影片服务"].waitForExistence(timeout:5))
+        press("advancedClose")
+        XCTAssertTrue(find("advancedClose").waitForNonExistence(timeout:5))
+    }
+
     @MainActor func testMiniPlaysSelectedLocalFilm() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

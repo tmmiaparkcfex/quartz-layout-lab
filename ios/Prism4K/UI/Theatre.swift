@@ -33,9 +33,10 @@ struct Theatre: View {
                 if let focus = app.detail { Detail(focus:focus,portal:portal).id(focus.key).transition(.opacity) }
             }
             .blur(radius:app.preview == nil ? 0:18)
-            .allowsHitTesting(app.preview == nil && !app.binding && !app.adding && !app.sourceGuide && app.playing == nil)
+            .allowsHitTesting(app.preview == nil && !app.binding && !app.showService && !app.adding && !app.sourceGuide && app.playing == nil)
             if let focus = app.preview { Peek(focus:focus,portal:portal) }
             if app.sourceGuide { SourceGuide().transition(.opacity) }
+            if app.showService { AdvancedServices().transition(.move(edge:.bottom)) }
             if app.adding { AddSource() }
             if app.binding { BindCard() }
             if let selection = app.playing {
@@ -44,6 +45,7 @@ struct Theatre: View {
             }
             DynamicPill().zIndex(9)
         }.frame(maxWidth:.infinity,maxHeight:.infinity).statusBarHidden(app.playing != nil)
+        .keyboardTools()
         .onChange(of:app.playing != nil) { _,active in Orientation.movie(active) }
     }
 }
@@ -212,7 +214,7 @@ struct Rail: View {
                             Tile(movie:m,portal:portal,key:shelf.id+m.id)
                         }
                     }.padding(.horizontal,20)
-                }.scrollIndicators(.hidden)
+                }.scrollDismissesKeyboard(.interactively).scrollIndicators(.hidden)
             }
         }
     }
@@ -231,7 +233,7 @@ private struct AllMovies: View {
             LazyVGrid(columns:[GridItem(.adaptive(minimum:116),spacing:12)],spacing:16) {
                 ForEach(shelf.items) { m in Tile(movie:m,portal:portal,key:"wall"+m.id) }
             }.padding(.horizontal,20)
-        }.background(Ink.black.ignoresSafeArea())
+        }.scrollDismissesKeyboard(.interactively).background(Ink.black.ignoresSafeArea())
     }
 }
 private final class Tilt: ObservableObject {
@@ -321,13 +323,13 @@ private struct HomeScreen: View {
                                 } else { empty.frame(height:390) }
                                 rails.padding(.top,24)
                             }
-                        }.coordinateSpace(name:"feed").scrollIndicators(.hidden)
+                        }.scrollDismissesKeyboard(.interactively).coordinateSpace(name:"feed").scrollIndicators(.hidden)
                             .refreshable { await app.refresh() }
                     }
                 }
             }.task(id:current?.id) {
                 rich = nil
-                guard let current, current.localID == nil, current.logo_url == nil else { return }
+                guard let current, !current.referenceOnly, current.localID == nil, current.logo_url == nil else { return }
                 let result = try? await app.scraper.detail(current)
                 if !Task.isCancelled { rich = result }
             }.onAppear { withAnimation(.easeInOut(duration:8).repeatForever()) { drift = true } }
@@ -411,6 +413,7 @@ private struct HomeScreen: View {
             }
     }
     func playText(_ movie: Movie) -> String {
+        if movie.referenceOnly { return "选择播放来源" }
         guard let item = app.resume(movie),let record = app.history[item.id] else { return "播放" }
         return "继续播放 · "+clockText(record.time)
     }
@@ -519,82 +522,42 @@ private struct ContinueRail: View {
                     LazyHStack(spacing:12) {
                         ForEach(items) { movie in card(for:movie) }
                     }.padding(.horizontal,20)
-                }.scrollIndicators(.hidden)
+                }.scrollDismissesKeyboard(.interactively).scrollIndicators(.hidden)
             }
         }
     }
 }
 
-private struct Finder: View {
+struct Mosaic: View {
     @EnvironmentObject var app: Cinema
+    let rows: [Movie]
     let portal: Namespace.ID
-    @State var query = ""
-    @State var remote = [Movie]()
-    @State private var loading = false
-    private var local: [Movie] { app.wall.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) } }
-    private var online: [Movie] { query.isEmpty ? app.catalogue.filter { $0.localID == nil }:remote }
+    let scope: String
     var body: some View {
-        VStack(alignment:.leading,spacing:16) {
-            Text("搜索").font(Ink.hero)
-            HStack {
-                Image(systemName:"magnifyingglass").foregroundStyle(Ink.cyan)
-                TextField("搜索影片、剧集和订阅源",text:$query).autocorrectionDisabled()
-                if loading { ProgressView() }
-                if !query.isEmpty { Button { query = "" } label: { Image(systemName:"xmark.circle.fill") } }
-            }.padding(.horizontal,18).frame(height:50).bubble().iridescent()
-            ScrollView(.horizontal) {
-                HStack {
-                    ForEach(Array(app.catalogue.prefix(8))) { m in
-                        Button(m.title) { query = m.title }.font(.caption.bold()).padding(10).bubble()
-                    }
-                }
-            }.scrollIndicators(.hidden)
-            ScrollView {
-                LazyVStack(alignment:.leading,spacing:12) {
-                    results("本地 / 私库",local.filter { !app.isSubscription($0) })
-                    results("订阅源",local.filter { app.isSubscription($0) })
-                    results("在线片库",online)
-                    if local.isEmpty && online.isEmpty && !loading { Text("暂无匹配影片").foregroundStyle(Ink.secondary) }
-                }.padding(.bottom,144)
-            }.scrollDismissesKeyboard(.interactively)
-        }.padding(.horizontal,18).padding(.top,18)
-            .task(id:query) {
-                remote = []
-                loading = false
-                let q = query.trimmingCharacters(in:.whitespacesAndNewlines)
-                guard !q.isEmpty else { return }
-                loading = true
-                try? await Task.sleep(for:.milliseconds(260))
-                if Task.isCancelled { return }
-                var hits = (try? await app.backend?.search(q)) ?? []
-                if hits.isEmpty { hits = (try? await app.scraper.search(q)) ?? [] }
-                guard !Task.isCancelled else { return }
-                remote = hits
-                loading = false
-            }
-    }
-    @ViewBuilder private func results(_ name: String,_ rows: [Movie]) -> some View {
-        if !rows.isEmpty {
-            Text(name).font(Ink.section)
+        LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:9),count:3),spacing:16) {
             ForEach(rows) { m in
-                Button { app.show(m,"result"+m.id) } label: {
-                    HStack(spacing:14) {
-                        Artwork(movie:m).frame(width:54,height:76).continuous(12)
-                        VStack(alignment:.leading,spacing:6) {
-                            Tag(source(m))
-                            Text(m.title).font(Ink.card).lineLimit(1)
-                            Text(m.subtitle).font(.caption).foregroundStyle(Ink.secondary).lineLimit(1)
+                let key = scope + m.id
+                VStack(alignment:.leading,spacing:6) {
+                    Color.clear.aspectRatio(2.0/3,contentMode:.fit)
+                        .overlay { Artwork(movie:m) }.continuous(15)
+                        .overlay(RoundedRectangle(cornerRadius:15,style:.continuous).strokeBorder(Ink.rim,lineWidth:0.55))
+                        .posterSource(key,portal,hidden:app.preview?.key == key || app.detail?.key == key)
+                        .overlay(alignment:.topTrailing) {
+                            if let sub = app.library[m.id]?.subscription { Tag(sub.live ? "直播":"订阅",Ink.green).padding(5) }
+                            else if m.localID != nil { Tag("私库",Ink.green).padding(5) }
+                            else if let rating = m.rating { Tag(String(format:"★ %.1f",rating),Ink.gold).padding(5) }
                         }
-                        Spacer()
-                        Image(systemName:"chevron.right").font(.caption).foregroundStyle(Ink.secondary)
-                    }.padding(10).pane(20)
-                }
+                    Text(m.title).font(.system(size:13,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                }.contentShape(Rectangle())
+                    .gesture(LongPressGesture(minimumDuration:0.28).exclusively(before:TapGesture()).onEnded { value in
+                        switch value {
+                        case .first: app.show(m,key,hold:true)
+                        case .second: app.show(m,key)
+                        }
+                    })
+                    .accessibilityElement(children:.combine).accessibilityAddTraits(.isButton).accessibilityIdentifier(key)
+                    .accessibilityAction { app.show(m,key) }
             }
         }
-    }
-    private func source(_ m: Movie) -> String {
-        if app.isSubscription(m) { return "TVBox" }
-        if let row = app.library[m.id] { return app.connections.first { $0.id == row.source }?.label ?? "本地" }
-        return app.offline ? "TMDB 资料":"在线片库"
     }
 }

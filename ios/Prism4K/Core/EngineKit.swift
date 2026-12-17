@@ -80,7 +80,7 @@ struct EngineHTTP {
             parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of:"+",with:"%2B")
         }
         guard let url = parts.url else { throw PrismError.malformed }
-        var req = URLRequest(url:url,timeoutInterval:4)
+        var req = URLRequest(url:url,timeoutInterval:8)
         req.allHTTPHeaderFields = headers
         if let post {
             req.httpMethod = "POST"

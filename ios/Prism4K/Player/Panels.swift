@@ -107,14 +107,14 @@ struct ControlPanel: View {
                         }
                     }
                 }
-            }.scrollIndicators(.hidden)
+            }.scrollDismissesKeyboard(.interactively).scrollIndicators(.hidden)
         }
     }
     @ViewBuilder var audio: some View {
         tracks(true)
         CrystalToggle("深夜人声增强（DRC）",isOn:$player.tuning.night)
             .shadow(color:player.tuning.night ? Ink.gold.opacity(0.3):.clear,radius:6)
-            .onChange(of:player.tuning.night) { _,enabled in player.night(enabled) }
+            .onChange(of:player.tuning.night) { _,enabled in UserDefaults.standard.set(enabled,forKey:"night"); player.night(enabled) }
         CrystalToggle("空间音频 · 系统多声道",isOn:$player.tuning.spatial)
             .onChange(of:player.tuning.spatial) { _,enabled in
                 do {
@@ -132,6 +132,7 @@ struct ControlPanel: View {
                 player.set("brightness",["0","4","-8"][index])
             }
         CrystalToggle("屏幕溢光",isOn:$player.tuning.ambilight)
+            .onChange(of:player.tuning.ambilight) { _,on in UserDefaults.standard.set(on,forKey:"ambilight") }
         CrystalToggle("锐化",isOn:$player.tuning.sharp)
             .onChange(of:player.tuning.sharp) { _,on in player.set("sharpen",on ? "0.7":"0") }
         CrystalToggle("去色带修复",isOn:$player.tuning.deband)
@@ -204,7 +205,7 @@ struct EpisodeDrawer: View {
                         }
                     }
                 }
-            }.scrollIndicators(.visible)
+            }.scrollDismissesKeyboard(.interactively).scrollIndicators(.visible)
         }.padding(12)
     }
 }
@@ -220,6 +221,7 @@ private struct CommentPanel: View {
         VStack(alignment:.leading,spacing:8) {
             CrystalToggle("在线彩色弹幕",isOn:$player.commentsConfig.enabled)
                 .onChange(of:player.commentsConfig.enabled) { _,on in
+                    UserDefaults.standard.set(on,forKey:"comments.enabled")
                     if on && player.comments.isEmpty { player.match() }
                 }
             ViewThatFits(in:.horizontal) {

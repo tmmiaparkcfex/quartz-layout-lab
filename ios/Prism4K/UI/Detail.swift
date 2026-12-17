@@ -70,6 +70,7 @@ struct Detail: View {
                         }
                     VStack(alignment:.leading,spacing:14) {
                         TitleLogo(movie:m).frame(minHeight:34).rise(0)
+                        if let source = m.displaySource { Tag(source) }
                         if !m.subtitle.isEmpty { Text(m.subtitle).font(Ink.card).foregroundStyle(Ink.secondary).rise(1) }
                         Button {
                             Motion.snappyPop.fire()
@@ -82,7 +83,7 @@ struct Detail: View {
                                 .padding(16).pane(18).transition(.scale(scale:0.86,anchor:.topLeading).combined(with:.opacity))
                         }
                         Button { app.play(m) } label: {
-                            Label(progress.map { "继续播放 · "+clockText($0.time) } ?? "播放",systemImage:"play.fill").cta()
+                            Label(m.referenceOnly ? "选择播放来源" : progress.map { "继续播放 · "+clockText($0.time) } ?? "播放",systemImage:"play.fill").cta()
                         }.accessibilityIdentifier("detailPlay").rise(3)
                         if let overview = m.overview { Text(overview).font(Ink.card).lineSpacing(5).foregroundStyle(Ink.secondary).rise(4) }
                     }.padding(.horizontal,20).padding(.top,-64)
@@ -102,12 +103,12 @@ struct Detail: View {
                                     }.frame(width:88)
                                 }
                             }.padding(.horizontal,20)
-                        }.scrollIndicators(.hidden)
+                        }.scrollDismissesKeyboard(.interactively).scrollIndicators(.hidden)
                     }
                     let similar = (m.recommendations ?? m.similar)?.filter(\.eligible) ?? []
                     Rail(shelf:Shelf(id:"similar",title:"相关推荐",items:similar),portal:portal)
                 }.padding(.bottom,80)
-            }.ignoresSafeArea(edges:.top).background(Ink.black.ignoresSafeArea())
+            }.scrollDismissesKeyboard(.interactively).ignoresSafeArea(edges:.top).background(Ink.black.ignoresSafeArea())
             HStack(spacing:12) {
                 Button {
                     Motion.cinemaStage.fire()
@@ -119,6 +120,7 @@ struct Detail: View {
             }.padding(.horizontal,20).padding(.top,8)
         }.task(id:focus.key) {
             let original = focus.movie
+            if original.referenceOnly { return }
             if original.localID == nil && (original.cast == nil || original.overview == nil || app.backend != nil) {
                 if let server = try? await app.backend?.detail(original) { full = server }
                 else if let detail = try? await app.scraper.detail(original) { full = detail }
@@ -146,7 +148,7 @@ struct Detail: View {
                             Button("第 \(s.number) 季") { season = s.number; choosing = false }.padding(12).bubble()
                         }
                     }.padding(.horizontal,20)
-                }.transition(.scale(scale:0.9,anchor:.topLeading))
+                }.scrollDismissesKeyboard(.interactively).transition(.scale(scale:0.9,anchor:.topLeading))
             }
             ScrollView(.horizontal) {
                 LazyHStack(alignment:.top,spacing:12) {
@@ -162,7 +164,7 @@ struct Detail: View {
                         }
                     }
                 }.padding(.horizontal,20)
-            }.scrollIndicators(.hidden)
+            }.scrollDismissesKeyboard(.interactively).scrollIndicators(.hidden)
         }
     }
 }

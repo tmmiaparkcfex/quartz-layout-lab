@@ -41,6 +41,9 @@ jobs:
           runtimes=json.load(sys.stdin)["devices"]
           print(next(d["udid"] for r in sorted(runtimes,reverse=True)
                      if ".iOS-18-" in r for d in runtimes[r] if d["name"].startswith("iPhone"))) ')
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
           xcodebuild test -project Prism4K.xcodeproj -scheme Prism4K \
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
             -disableAutomaticPackageResolution -resultBundlePath Test.xcresult
@@ -53,6 +56,11 @@ jobs:
         with:
           name: Prism4K-screenshots
           path: ios/Screenshots/*.png
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Prism4K-cold-proof
+          path: ios/Cold-offline-bundled.png
           if-no-files-found: error
       - name: Configure internal TMDB access on trusted main only
         if: github.repository == 'tmmiaparkcfex/prism-4k' && github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -81,6 +89,10 @@ jobs:
           ditto Prism4K.xcarchive/Products/Applications/Prism4K.app "$app"
           plutil -lint "$app/Info.plist"
           test -x "$app/Prism4K" && test -s "$app/Anime4K.glsl"
+          for n in {0..11}; do
+            test -s "$app/prism-art-$n.jpg"
+            sips -g pixelWidth -g pixelHeight "$app/prism-art-$n.jpg"
+          done
           lipo "$app/Prism4K" -verify_arch arm64
           test ! -e "$app/embedded.mobileprovision"
           test -z "$(find "$app" -name 'sim-*' -print -quit)"
