@@ -580,7 +580,7 @@ private struct HomeScreen: View {
             .accessibilityAction { app.show(movie,"hero"+movie.id) }
     }
 
-    private func heroCard(_ movie: Movie, _ width: CGFloat, _ height: CGFloat) -> some View {
+    private func heroCard(_ movie: Movie, width: CGFloat, height: CGFloat) -> some View {
         ZStack(alignment:.bottomLeading) {
             Artwork(movie:movie).frame(width:width,height:height).continuous(30)
                 .overlay(RoundedRectangle(cornerRadius:30,style:.continuous).strokeBorder(Ink.rim,lineWidth:0.8))
