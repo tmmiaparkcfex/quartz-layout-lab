@@ -9,20 +9,24 @@ struct Dashboard: View {
          "音频  "+f.audio, f.hw == "AVPlayer" ? "解码  AVPlayer":"Metal · "+(f.hw == "no" ? "软解":f.hw), "通道  "+player.route]
     }
     var body: some View {
+        // One immutable data set for both marks and their domain for this
+        // pass. A one-second sample can arrive during the expansion.
+        let rates = player.rates
         VStack(spacing:6) {
             HStack {
                 Text(f.rate.map { String(format:"%.1f Mbps",$0) } ?? "— Mbps").font(.system(size:20,weight:.bold,design:.monospaced))
                 Spacer()
                 Text("已缓冲 \(Int(f.cache)) 秒").font(Ink.mono)
             }
-            Chart(player.rates.indices,id:\.self) { index in
+            Chart(rates.indices,id:\.self) { index in
                 let x = index
-                AreaMark(x:.value("秒",x),y:.value("Mbps",player.rates[index]))
+                AreaMark(x:.value("秒",x),y:.value("Mbps",rates[index]))
                     .interpolationMethod(.monotone)
                     .foregroundStyle(LinearGradient(colors:[Ink.cyan.opacity(0.6),.clear],startPoint:.top,endPoint:.bottom))
-                LineMark(x:.value("秒",x),y:.value("Mbps",player.rates[index]))
+                LineMark(x:.value("秒",x),y:.value("Mbps",rates[index]))
                     .interpolationMethod(.monotone).foregroundStyle(Ink.cyan)
-            }.chartXScale(domain:0...max(1,player.rates.count-1)).chartXAxis(.hidden).chartYAxis(.hidden).frame(height:42)
+            }.chartXScale(domain:0...max(1,rates.count-1)).chartXAxis(.hidden).chartYAxis(.hidden)
+                .frame(width:324,height:42).clipped()
             LineProgress(fraction:f.cache/60)
             LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:3),alignment:.leading,spacing:6) {
                 ForEach(rows.indices,id:\.self) { i in

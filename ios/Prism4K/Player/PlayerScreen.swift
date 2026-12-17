@@ -137,8 +137,22 @@ struct PlayerScreen: View {
                         if dash { Dashboard(player:player).transition(.opacity) }
                     }.frame(width:dash ? 352:214,height:dash ? 192:34,alignment:.top)
                         .pane(dash ? 28:17,heavy:true).iridescent(dash ? 28:17)
+                        .clipped().contentShape(Rectangle())
+                        // The HUD is a single button. Do not union the
+                        // changing Chart marks into its touch/VoiceOver bounds.
+                        .accessibilityElement(children:.ignore)
+                        .accessibilityLabel(dashboardSummary)
                 }.accessibilityIdentifier("dashboard").accessibilityValue(dash ? "已展开":"已收起")
             }
+    }
+    private var dashboardSummary: String {
+        let rate = f.rate.map { String(format:"%.1f Mbps",$0) } ?? "暂无码率"
+        var values = ["播放仪表盘",spec,rate]
+        if dash {
+            values += ["缓冲 \(Int(f.cache)) 秒",f.codec,f.color,f.audio,f.hw,player.route]
+            if let peak = player.rates.max() { values.append(String(format:"峰值 %.1f Mbps",peak)) }
+        }
+        return values.filter { !$0.isEmpty }.joined(separator:"，")
     }
     private var spec: String {
         let hdr = item.movie.best_spec?.hdr ?? ""

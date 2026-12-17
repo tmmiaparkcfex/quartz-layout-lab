@@ -312,7 +312,11 @@ final class Screenshots: XCTestCase {
         let hud = element("dashboard")
         XCTAssertEqual(hud.frame.width,352,accuracy:1)
         XCTAssertEqual(hud.frame.height,192,accuracy:1)
+        XCTAssertEqual(hud.value as? String,"已展开")
         shot("09-Dashboard")
+        // The next live chart sample must not resize the hit target.
+        XCTAssertEqual(hud.frame.width,352,accuracy:1)
+        XCTAssertEqual(hud.frame.height,192,accuracy:1)
         hud.tap()
         Thread.sleep(forTimeInterval:1)
         XCTAssertLessThan(element("dashboard").frame.height,45)
