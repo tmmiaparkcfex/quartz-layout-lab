@@ -149,7 +149,11 @@ final class ArtworkCache: @unchecked Sendable {
     /// palettes / TMDB aura colors, then samples the loaded poster in three
     /// weighted regions and finally falls back to a deterministic cinema hue.
     func palette(for movie: Movie) -> [Color] {
-        let key = ("palette:"+movie.id+"|"+(movie.poster_url ?? "")+"|"+(movie.backdrop_url ?? "")+"|"+(movie.aura_colors?.joined(separator:",") ?? "")) as NSString
+        let aura = movie.aura_colors?.joined(separator:",") ?? ""
+        let poster = movie.poster_url ?? ""
+        let backdrop = movie.backdrop_url ?? ""
+        let rawKey = "palette:" + movie.id + "|" + poster + "|" + backdrop + "|" + aura
+        let key = rawKey as NSString
         if let hit = palettes.object(forKey:key) { return hit.colors }
         var result = (movie.aura_colors ?? []).compactMap { hex -> Color? in
             let cleaned = hex.trimmingCharacters(in:CharacterSet(charactersIn:"#"))
