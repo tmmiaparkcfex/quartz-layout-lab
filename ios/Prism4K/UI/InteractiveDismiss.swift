@@ -21,14 +21,21 @@ struct InteractiveDismissModifier: ViewModifier {
     private var opacity: Double { finished ? 0 : 1 }
 
     func body(content: Content) -> some View {
-        content
-            .scaleEffect(scale)
-            .clipShape(RoundedRectangle(cornerRadius:corner,style:.continuous))
-            .rotationEffect(.degrees(active || finished ? rotation : 0))
-            .offset(translation)
-            .opacity(opacity)
-            .shadow(color:.black.opacity(active ? 0.42 * progress : 0),radius:26 * progress,y:14 * progress)
-            .simultaneousGesture(
+        // 静止态绝不裁剪：clipShape 会把 Detail 的 ignoresSafeArea 底部 34pt 切掉。
+        Group {
+            if active || finished {
+                content
+                    .scaleEffect(scale)
+                    .clipShape(RoundedRectangle(cornerRadius:corner,style:.continuous))
+                    .rotationEffect(.degrees(rotation))
+                    .offset(translation)
+                    .opacity(opacity)
+                    .shadow(color:.black.opacity(0.42 * progress),radius:26 * progress,y:14 * progress)
+            } else {
+                content
+            }
+        }
+        .simultaneousGesture(
                 DragGesture(minimumDistance:8,coordinateSpace:.global)
                     .onChanged { value in
                         guard !finished else { return }

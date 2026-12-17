@@ -137,7 +137,7 @@ struct Detail: View {
                     let similar = (m.recommendations ?? m.similar)?.filter(\.eligible) ?? []
                     Rail(shelf:Shelf(id:"similar",title:"相关推荐",items:similar),portal:portal)
                 }.padding(.bottom,80)
-            }.scrollDismissesKeyboard(.interactively).ignoresSafeArea(edges:.top)
+            }.scrollDismissesKeyboard(.interactively).ignoresSafeArea(edges:[.top,.bottom])
             .background {
                 ZStack {
                     Ink.black

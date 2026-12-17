@@ -345,7 +345,7 @@ private struct AllMovies: View {
             }.padding(20)
             Mosaic(rows:shelf.items,portal:portal,scope:"wall")
                 .padding(.horizontal,20)
-        }.scrollDismissesKeyboard(.interactively)
+        }.scrollDismissesKeyboard(.interactively).ignoresSafeArea(edges:[.top,.bottom])
             .background {
                 ZStack {
                     Ink.black
