@@ -9,7 +9,7 @@ root = Path("Attachments")
 out = Path("Screenshots")
 out.mkdir(exist_ok=True)
 expected = ["01-Home", "02-Detail", "03-Library", "04-Search", "05-Profile", "06-Player", "07-Orbit", "08-Comments",
-            "09-Dashboard", "10-BindCard"]
+            "09-Dashboard", "10-BindCard", "11-HomeScrolled"]
 attachments = [a for test in json.loads((root / "manifest.json").read_bytes()) for a in test["attachments"]]
 seen = set()
 for name in expected:

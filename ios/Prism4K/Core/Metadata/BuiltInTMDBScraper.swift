@@ -54,9 +54,11 @@ struct BuiltInTMDBScraper {
         let rows = try await fetch("search/multi",["query":term,"include_adult":"false"]).rows("results")
         return rows.compactMap { card($0,type:$0.str("media_type")) }
     }
-    func scrape(_ media: MediaKey) async throws -> Movie {
-        let path = "MetadataCache/"+media.slot+".json"
-        if let hit: Movie = cache.load(path) { return hit }
+    func quickMatch(_ media: MediaKey) async throws -> Movie {
+        try Task.checkCancellation()
+        if let hit: Movie = cache.load("MetadataCache/"+media.slot+".json"), hit.eligible { return hit }
+        let path = "MetadataCache/quick-"+media.searchSlot+".json"
+        if let hit: Movie = cache.load(path), hit.eligible { return hit }
         guard !media.title.isEmpty else { throw PrismError.empty }
         let matches = try await search(media.title)
         guard let found = matches.first(where: { m in
@@ -64,15 +66,32 @@ struct BuiltInTMDBScraper {
             return names.contains(media.title.normalizedTitle) && (!media.series || m.media_type == "tv") &&
                 (media.year == nil || m.year == media.year)
         }) else { throw PrismError.empty }
-        let full = try await detail(found,season:media.season ?? 1)
+        try Task.checkCancellation()
+        cache.save(found,path)
+        return found
+    }
+    func complete(_ found: Movie, media: MediaKey) async throws -> Movie {
+        try Task.checkCancellation()
+        let path = "MetadataCache/"+media.slot+".json"
+        if let hit: Movie = cache.load(path), hit.id == found.id { return hit }
+        var full = try await detail(found,season:media.season ?? 1)
+        try Task.checkCancellation()
+        full.poster_url = full.poster_url ?? found.poster_url
+        full.backdrop_url = full.backdrop_url ?? found.backdrop_url
+        full.year = full.year ?? found.year
+        full.rating = full.rating ?? found.rating
         cache.save(full,path)
         return full
+    }
+    func scrape(_ media: MediaKey) async throws -> Movie {
+        let found = try await quickMatch(media)
+        return try await complete(found,media:media)
     }
     func detail(_ item: Movie,season: Int = 1) async throws -> Movie {
         guard item.tmdb_id > 0, ["tv","movie"].contains(item.media_type) else { throw PrismError.denied }
         let base = "\(item.media_type)/\(item.tmdb_id)"
         let path = "MetadataCache/\(item.media_type)-\(item.tmdb_id)-\(season).json"
-        if let hit: Movie = cache.load(path) { return hit }
+        if let hit: Movie = cache.load(path), hit.id == "\(item.media_type)-\(item.tmdb_id)" { return hit }
         let r = try await fetch(base,["append_to_response":"images,credits,recommendations","include_image_language":"zh,en,null"])
         guard var m = card(r,type:item.media_type), m.tmdb_id == item.tmdb_id else { throw PrismError.malformed }
         let logos = r.mapAt("images").rows("logos")
@@ -97,6 +116,7 @@ struct BuiltInTMDBScraper {
             if !numbers.contains(season) { numbers.append(season) }
             m.seasons = numbers.sorted().map { Season(season_number:$0,episodes:$0 == season ? episodes:[]) }
         }
+        try Task.checkCancellation()
         cache.save(m,path)
         return m
     }
@@ -114,7 +134,7 @@ struct BuiltInTMDBScraper {
         if items.isEmpty || (stamp?.timeIntervalSinceNow ?? -.infinity) < -86400 {
             if let data = try? await fetch(path,genre.isEmpty ? [:] : ["with_genres":genre]) {
                 let results = data.rows("results").compactMap { card($0,type:path.hasPrefix("tv/") ? "tv":"movie") }
-                if !results.isEmpty { items = results; cache.save(items,location) }
+                if !results.isEmpty && !Task.isCancelled { items = results; cache.save(items,location) }
             }
         }
         return items.isEmpty ? nil : Shelf(id:"tmdb-\(index)",title:title,items:items)

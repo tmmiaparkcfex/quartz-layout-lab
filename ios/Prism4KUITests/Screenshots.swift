@@ -2,6 +2,50 @@ import XCTest
 import UIKit
 
 final class Screenshots: XCTestCase {
+    // Compare the center of the actual hero in the same device's two
+    // captures, not the edges of the orbit controls or the status bar.
+    private func sharpness(_ image: UIImage) throws -> Double {
+        let cg = try XCTUnwrap(image.cgImage)
+        let region = CGRect(x:CGFloat(cg.width)*0.22,y:CGFloat(cg.height)*0.19,
+                            width:CGFloat(cg.width)*0.56,height:CGFloat(cg.height)*0.26)
+        let crop = try XCTUnwrap(cg.cropping(to:region))
+        let n = 256
+        var bytes = [UInt8](repeating:0,count:n*n)
+        try bytes.withUnsafeMutableBytes { buffer in
+            let context = try XCTUnwrap(CGContext(data:buffer.baseAddress,width:n,height:n,bitsPerComponent:8,
+                bytesPerRow:n,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue))
+            context.draw(crop,in:CGRect(x:0,y:0,width:n,height:n))
+        }
+        var energy = 0
+        for i in 1..<bytes.count where i%n != 0 { energy += abs(Int(bytes[i])-Int(bytes[i-1])) }
+        return Double(energy)/Double(bytes.count)
+    }
+
+    @MainActor func testMiniPlaysSelectedLocalFilm() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-PrismUITest","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        defer { app.terminate(); XCUIDevice.shared.orientation = .portrait }
+        let hero = app.descendants(matching:.any).matching(identifier:"heroTouch").firstMatch
+        XCTAssertTrue(hero.waitForExistence(timeout:15))
+        Thread.sleep(forTimeInterval:0.75)
+        hero.swipeRight()
+        Thread.sleep(forTimeInterval:0.75)
+        XCTAssertEqual(hero.label,"Sintel · 本地演示")
+        let origin = hero.coordinate(withNormalizedOffset:CGVector(dx:0.52,dy:0.76))
+        origin.press(forDuration:0.07,thenDragTo:origin.withOffset(CGVector(dx:0,dy:-190)),
+                     withVelocity:.slow,thenHoldForDuration:0.5)
+        let play = app.buttons["miniPlay"]
+        XCTAssertTrue(play.waitForExistence(timeout:6))
+        XCTAssertEqual(play.label,"播放Sintel · 本地演示")
+        play.tap()
+        XCTAssertTrue(app.descendants(matching:.any).matching(identifier:"controlHub").firstMatch.waitForExistence(timeout:15))
+        Thread.sleep(forTimeInterval:1)
+        XCTAssertTrue(app.frame.width > app.frame.height)
+    }
+
     @MainActor func testSixPages() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -27,7 +71,7 @@ final class Screenshots: XCTestCase {
             }
             return !element(id).exists
         }
-        func shot(_ name: String) {
+        @discardableResult func shot(_ name: String) -> UIImage {
             Thread.sleep(forTimeInterval:1.2)
             let capture = XCUIScreen.main.screenshot()
             let data: Data
@@ -47,13 +91,16 @@ final class Screenshots: XCTestCase {
             file.name = "Prism-"+name+".png"
             file.lifetime = .keepAlways
             add(file)
+            return capture.image
         }
         func navigate(_ index: Int) {
             tap("orbit")
             tap("star\(index)")
         }
         XCTAssertTrue(element("details").waitForExistence(timeout:15))
-        shot("01-Home")
+        XCTAssertFalse(element("miniPlay").exists)
+        let baseline = try sharpness(shot("01-Home"))
+        XCTAssertGreaterThan(baseline,3)
         tap("details")
         XCTAssertTrue(element("detailBack").waitForExistence(timeout:8))
         shot("02-Detail")
@@ -65,10 +112,48 @@ final class Screenshots: XCTestCase {
         tap("detailBack")
         tap("orbit")
         XCTAssertEqual(element("orbit").label,"收起导航")
-        shot("07-Orbit")
+        let open = try sharpness(shot("07-Orbit"))
+        print("V32: hero contrast home \(baseline) orbit \(open)")
+        XCTAssertGreaterThan(open,baseline*0.88)
+        app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.32)).tap()
+        XCTAssertTrue(gone("star1"))
+        XCTAssertFalse(element("detailBack").exists)
+        tap("orbit")
         tap("orbit")
         XCTAssertTrue(gone("star1"))
-        navigate(1)
+
+        let hero = element("heroTouch")
+        XCTAssertTrue(hero.waitForExistence(timeout:6))
+        let origin = hero.coordinate(withNormalizedOffset:CGVector(dx:0.52,dy:0.76))
+        let target = origin.withOffset(CGVector(dx:0,dy:-190))
+        origin.press(forDuration:0.07,thenDragTo:target,withVelocity:.slow,thenHoldForDuration:0.5)
+        XCTAssertTrue(element("miniPlay").waitForExistence(timeout:6))
+        let back = element("miniReturn")
+        XCTAssertEqual(back.label,"星际穿越")
+        XCTAssertTrue(back.isHittable)
+        XCTAssertGreaterThan(back.frame.minX,element("wordmark").frame.maxX)
+        XCTAssertLessThan(element("miniPlay").frame.maxX,element("dice").frame.minX)
+        let folded = try sharpness(shot("11-HomeScrolled"))
+        XCTAssertLessThan(folded,baseline*0.7)
+        tap("miniPlay")
+        // This movie has metadata but no source: exercise the real play
+        // route (including offline guidance), not a test-only destination.
+        XCTAssertTrue(element("guideLibrary").waitForExistence(timeout:5))
+        tap("guideClose")
+        tap("miniReturn")
+        XCTAssertTrue(gone("miniPlay"))
+        XCTAssertTrue(hero.waitForExistence(timeout:5))
+        Thread.sleep(forTimeInterval:0.7)
+        hero.swipeLeft()
+        Thread.sleep(forTimeInterval:0.75)
+        XCTAssertEqual(hero.label,"沙丘 2")
+        tap("heroTouch")
+        tap("detailBack")
+        let stick = element("orbit")
+        XCTAssertTrue(stick.waitForExistence(timeout:6))
+        Thread.sleep(forTimeInterval:0.65)
+        let center = stick.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+        center.press(forDuration:0.24,thenDragTo:center.withOffset(CGVector(dx:-88,dy:0)))
         XCTAssertTrue(element("tvbox").waitForExistence(timeout:8))
         shot("03-Library")
         navigate(2)

@@ -138,21 +138,46 @@ final class ArtworkCache: @unchecked Sendable {
     static let shared = ArtworkCache()
     let images = NSCache<NSString,UIImage>()
     init() { images.totalCostLimit = 80*1024*1024 }
+    // Decode just the initial stage and first visible rail from disk. Never
+    // start a download here or do synchronous I/O in a scrolling View.body.
+    func prime(_ home: Home,cache: EngineCache) {
+        func load(_ link: String?,key: String,limit: Int) {
+            guard images.object(forKey:key as NSString) == nil, let link, let url = URL(string:link),
+                  url.scheme == "https", url.host == "image.tmdb.org", Endpoint.valid(url),
+                  let data = try? Data(contentsOf:cache.url("MetadataCache/Art/"+link.fingerprint)),
+                  data.count <= 12_582_912 else { return }
+            _ = try? decode(data,key,limit)
+        }
+        var seen = Set<String>()
+        let films = (home.hero_banners + home.shelves.flatMap(\.items)).filter { seen.insert($0.id).inserted }
+        guard let first = films.first else { return }
+        let backdrop = first.backdrop_url ?? first.poster_url
+        load(backdrop,key:first.id+(backdrop ?? "")+"wide",limit:1600)
+        load(first.logo_url,key:first.logo_url ?? "",limit:660)
+        let visible = Array(films.prefix(2)) + Array(films.suffix(1)) + Array((home.shelves.first?.items ?? []).prefix(4))
+        for movie in visible {
+            let link = movie.poster_url ?? movie.backdrop_url
+            load(link,key:movie.id+(link ?? "")+"small",limit:1000)
+        }
+    }
+
     func fetch(_ url: URL,_ headers: [String:String],_ key: String,_ maxPixels: Int) async throws -> UIImage {
         if let i = images.object(forKey:key as NSString) { return i }
         guard ["https","http"].contains(url.scheme ?? ""), url.user == nil, url.password == nil else { throw PrismError.denied }
         var req = URLRequest(url:url)
         req.allHTTPHeaderFields = headers
-        let bytes: Data
         let cache = EngineCache()
         let path = "MetadataCache/Art/"+url.absoluteString.fingerprint
         let persist = headers.isEmpty && url.host == "image.tmdb.org"
-        if persist, let saved = try? Data(contentsOf:cache.url(path)) { bytes = saved }
-        else {
-            bytes = try await Transport().data(req,limit:12_582_912)
-            if persist { try? cache.write(bytes,path) }
-        }
+        if persist, let saved = try? Data(contentsOf:cache.url(path)), let pic = try? decode(saved,key,maxPixels) { return pic }
+        let bytes = try await Transport().data(req,limit:12_582_912)
         try Task.checkCancellation()
+        let pic = try decode(bytes,key,maxPixels)
+        if persist { try? cache.write(bytes,path) }
+        return pic
+    }
+
+    private func decode(_ bytes: Data,_ key: String,_ maxPixels: Int) throws -> UIImage {
         let config: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,
                                       kCGImageSourceShouldCacheImmediately:true,kCGImageSourceThumbnailMaxPixelSize:maxPixels]
         guard let source = CGImageSourceCreateWithData(bytes as CFData,nil),
@@ -193,7 +218,7 @@ struct Artwork: View {
         GeometryReader { geo in
             ZStack {
                 Ink.pad
-                if let image {
+                if let image = ArtworkCache.shared.images.object(forKey:key as NSString) ?? image {
                     Image(uiImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height,alignment:alignTop ? .top:.center).clipped()
                 } else {
                     RadialGradient(colors:[Ink.cyan.opacity(0.18),Ink.pad],center:.topLeading,startRadius:0,endRadius:geo.size.height)
@@ -314,7 +339,7 @@ struct TitleLogo: View {
     @State private var logo: UIImage?
     var body: some View {
         Group {
-            if let logo { Image(uiImage:logo).resizable().scaledToFit().frame(maxWidth:236,maxHeight:66) }
+            if let logo = ArtworkCache.shared.images.object(forKey:(movie.logo_url ?? "") as NSString) ?? logo { Image(uiImage:logo).resizable().scaledToFit().frame(maxWidth:236,maxHeight:66) }
             else { Text(movie.title).font(Ink.hero).lineLimit(2).minimumScaleFactor(0.65) }
         }.shadow(radius:10).task(id:movie.logo_url) {
             logo = nil

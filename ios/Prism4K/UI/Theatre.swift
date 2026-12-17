@@ -94,8 +94,15 @@ private struct GravityCore: View {
     var body: some View {
         ZStack(alignment:.bottom) {
             if open {
-                Rectangle().fill(.ultraThinMaterial).ignoresSafeArea().onTapGesture { go(nil) }
-                    .transition(.opacity)
+                Color.clear.contentShape(Rectangle()).ignoresSafeArea()
+                    .onTapGesture { go(nil) }.transition(.opacity)
+                LinearGradient(stops:NavigationOrbit.shadeStops.map {
+                    .init(color:$0.1 == 0 ? .clear : Ink.black.opacity($0.1),
+                          location:$0.0/NavigationOrbit.shadeHeight)
+                },startPoint:.bottom,endPoint:.top)
+                    .frame(height:NavigationOrbit.shadeHeight)
+                    .frame(maxHeight:.infinity,alignment:.bottom).ignoresSafeArea(edges:.bottom)
+                    .allowsHitTesting(false).accessibilityHidden(true).transition(.opacity)
             }
             ZStack {
                 Circle().trim(from:0.56,to:0.94).stroke(Ink.rim,lineWidth:1.2)
@@ -240,29 +247,43 @@ private final class Tilt: ObservableObject {
 private struct HomeScreen: View {
     @EnvironmentObject var app: Cinema
     let portal: Namespace.ID
-    @State private var page = 0
+    @State private var selection: String?
     @State private var spin = 0.0
     @State private var rich: Movie?
     @State private var drift = false
-    @State private var depth = 0.0
+    @State private var stage = HomeStage(scrollOffset:0)
+    @GestureState private var delta = CGSize.zero
     private var heroes: [Movie] {
         var seen = Set<String>()
         return (app.home.hero_banners + app.wall + app.home.shelves.flatMap(\.items)).filter { seen.insert($0.id).inserted }
     }
     private func random() {
         let movies = heroes
-        let pool = movies.indices.filter { $0 != page }
-        let top = pool.filter { (movies[$0].rating ?? 0) >= 7.5 }
-        guard let i = top.randomElement() ?? pool.randomElement() else { app.notice("暂无其他影片"); return }
+        let pool = movies.filter { $0.id != (selection ?? movies.first?.id) }
+        let top = pool.filter { ($0.rating ?? 0) >= 7.5 }
+        guard let pick = top.randomElement() ?? pool.randomElement() else { app.notice("暂无其他影片"); return }
         Motion.snappyPop.fire()
         withAnimation(.easeInOut(duration:0.52)) { spin += 360 }
-        Task { try? await Task.sleep(for:.milliseconds(180)); page = i }
+        Task { try? await Task.sleep(for:.milliseconds(180)); selection = pick.id }
+    }
+    private func featured(_ movie: Movie) -> Movie {
+        guard let rich, rich.id == movie.id else { return movie }
+        var result = movie
+        result.logo_url = movie.logo_url ?? rich.logo_url
+        result.genres = movie.genres?.isEmpty == false ? movie.genres : rich.genres
+        result.poster_url = movie.poster_url ?? rich.poster_url
+        result.backdrop_url = movie.backdrop_url ?? rich.backdrop_url
+        result.seasons = movie.seasons ?? rich.seasons
+        return result
     }
     var body: some View {
         GeometryReader { geo in
             let films = heroes
-            let current = films.indices.contains(page) ? films[page]:films.first
-            ZStack {
+            let page = films.firstIndex { $0.id == selection } ?? 0
+            let current = films.indices.contains(page) ? featured(films[page]) : nil
+            let width = geo.size.width
+            let height = min(400,max(375,width*1.02))
+            ZStack(alignment:.top) {
                 if let current {
                     Artwork(movie:current,wide:true).id(current.id)
                         .scaleEffect(drift ? 1.4:1.18).offset(x:drift ? 16:-16)
@@ -270,51 +291,119 @@ private struct HomeScreen: View {
                         .animation(.easeInOut(duration:0.7),value:current.id).allowsHitTesting(false)
                     LinearGradient(colors:[.clear,Ink.black.opacity(0.18),Ink.black],startPoint:.top,endPoint:.bottom)
                         .ignoresSafeArea().allowsHitTesting(false)
+                    // Physically outside ScrollView. The three cards share one
+                    // projection; no compensating offset or pinned scroll cell.
+                    Hero(films:films,movie:current,page:page,spin:spin,width:width,height:height,delta:delta)
+                        .rotation3DEffect(.degrees(stage.degrees),axis:(x:1,y:0,z:0),anchor:.top,perspective:0.55)
+                        .scaleEffect(stage.scale,anchor:.top)
+                        .blur(radius:stage.blur).opacity(stage.opacity)
+                        .padding(.top,56).allowsHitTesting(false).accessibilityHidden(true)
                 }
-                ScrollView {
-                    VStack(spacing:24) {
-                        VStack(spacing:14) {
-                            HStack {
-                                Text("Prism").font(.system(size:23,weight:.heavy,design:.rounded)).tracking(1.2)
-                                    .foregroundStyle(LinearGradient(colors:[.white,Ink.cyan,Color(rgb:0xD896FF)],startPoint:.leading,endPoint:.trailing))
-                                Spacer()
-                                Button(action:random) { Image(systemName:"die.face.5").iconButton(34) }.accessibilityLabel("随机一部")
-                            }.padding(.horizontal,22)
-                            if let current {
-                                let m = rich?.id == current.id ? (rich ?? current):current
-                                Hero(films:films,movie:m,page:$page,spin:spin,width:geo.size.width)
-                                HStack(spacing:10) {
-                                    Button { app.play(m) } label: { Label(playText(m),systemImage:"play.fill").cta() }
-                                        .accessibilityIdentifier("play")
-                                    Button { app.show(m,"hero"+m.id) } label: { Image(systemName:"info").iconButton(48) }
-                                        .accessibilityIdentifier("details").accessibilityLabel("详情")
-                                }.padding(.horizontal,24)
-                            } else { empty.frame(height:390) }
-                        }.background {
-                            GeometryReader { probe in
-                                let y = probe.frame(in:.named("feed")).minY
-                                Color.clear.onChange(of:y) { _,v in depth = NavigationOrbit.depth(v) }
+                ScrollViewReader { reader in
+                    VStack(spacing:0) {
+                        header(current,reader,width)
+                        ScrollView {
+                            VStack(spacing:0) {
+                                GeometryReader { probe in
+                                    let y = probe.frame(in:.named("feed")).minY
+                                    Color.clear.onChange(of:y) { _,value in stage = HomeStage(scrollOffset:-value) }
+                                }.frame(height:1).id("stageTop")
+                                if let current {
+                                    interaction(current,films,page,width).frame(height:height-1)
+                                    actions(current).padding(.top,14)
+                                        .opacity(max(0,1-stage.fold*2)).allowsHitTesting(stage.fold < 0.45)
+                                        .accessibilityHidden(stage.fold >= 0.45)
+                                } else { empty.frame(height:390) }
+                                rails.padding(.top,24)
                             }
-                        }.scaleEffect(1-depth*0.10,anchor:.bottom).blur(radius:depth*4)
-                        ContinueRail(portal:portal)
-                        if !app.wall.isEmpty { Rail(shelf:Shelf(id:"personal",title:"我的片库",items:app.wall),portal:portal) }
-                        ForEach(app.home.shelves) { shelf in Rail(shelf:shelf,portal:portal) }
-                    }.padding(.top,8).padding(.bottom,144)
-                }.coordinateSpace(name:"feed").scrollIndicators(.hidden)
-                    .refreshable { await app.refresh() }
+                        }.coordinateSpace(name:"feed").scrollIndicators(.hidden)
+                            .refreshable { await app.refresh() }
+                    }
+                }
             }.task(id:current?.id) {
                 rich = nil
                 guard let current, current.localID == nil, current.logo_url == nil else { return }
                 let result = try? await app.scraper.detail(current)
-                if !Task.isCancelled, var result {
-                    result.best_spec = current.best_spec
-                    result.has_magnet = current.has_magnet
-                    result.has_magnet_fallback = current.has_magnet_fallback
-                    result.magnet_seeders = current.magnet_seeders
-                    rich = result
-                }
+                if !Task.isCancelled { rich = result }
             }.onAppear { withAnimation(.easeInOut(duration:8).repeatForever()) { drift = true } }
         }
+    }
+
+    private func header(_ current: Movie?,_ reader: ScrollViewProxy,_ width: CGFloat) -> some View {
+        ZStack {
+            HStack {
+                Text("Prism").font(.system(size:23,weight:.heavy,design:.rounded)).tracking(1.2)
+                    .foregroundStyle(LinearGradient(colors:[.white,Ink.cyan,Color(rgb:0xD896FF)],startPoint:.leading,endPoint:.trailing))
+                    .accessibilityIdentifier("wordmark")
+                Spacer()
+                Button(action:random) { Image(systemName:"die.face.5").iconButton(34) }
+                    .accessibilityLabel("随机一部").accessibilityIdentifier("dice")
+            }.padding(.horizontal,22)
+            if stage.miniature, let current {
+                HStack(spacing:0) {
+                    Button {
+                        withAnimation(.easeInOut(duration:0.48)) { reader.scrollTo("stageTop",anchor:.top) }
+                    } label: {
+                        HStack(spacing:7) {
+                            Artwork(movie:current).frame(width:24,height:34).continuous(7)
+                            Text(current.title).font(.system(size:13,weight:.semibold)).lineLimit(1)
+                        }.padding(.leading,8).frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                    }.accessibilityLabel(current.title).accessibilityIdentifier("miniReturn")
+                    Button { app.play(current) } label: {
+                        Image(systemName:"play.fill").font(.system(size:12,weight:.bold))
+                            .foregroundStyle(Ink.black).frame(width:28,height:28).background(.white,in:Circle())
+                            .frame(width:44,height:44).contentShape(Rectangle())
+                    }.accessibilityLabel("播放"+current.title).accessibilityIdentifier("miniPlay")
+                }.frame(width:HomeStage.capsuleWidth(width)).bubble().iridescent()
+                    .transition(.scale(scale:0.76,anchor:.top).combined(with:.opacity))
+            }
+        }.frame(height:56).animation(.spring(response:0.42,dampingFraction:0.78),value:stage.miniature)
+    }
+
+    // The scroll view owns the entire vertical pan, including the transparent
+    // stage opening. Only horizontal movement feeds the hero's touch parallax.
+    private func interaction(_ movie: Movie,_ films: [Movie],_ page: Int,_ width: CGFloat) -> some View {
+        func step(_ direction: Int) {
+            guard films.count > 1 else { return }
+            withAnimation(Motion.stage) { selection = films[(page+films.count+direction)%films.count].id }
+        }
+        return Color.clear.contentShape(Rectangle())
+            .onTapGesture { p in
+                if abs(p.x-width/2) > width*Tokens.heroRatio/2 { step(p.x < width/2 ? -1:1) }
+                else { app.show(movie,"hero"+movie.id) }
+            }
+            .onLongPressGesture(minimumDuration:0.32) { app.show(movie,"hero"+movie.id,hold:true) }
+            .simultaneousGesture(DragGesture(minimumDistance:16,coordinateSpace:.global).updating($delta) { v,s,_ in
+                if abs(v.translation.width) > abs(v.translation.height) { s = v.translation }
+            }.onEnded { v in
+                let d = v.translation
+                if abs(d.width) > 40 && abs(d.width) > abs(d.height) { step(d.width < 0 ? 1:-1) }
+            })
+            .allowsHitTesting(!stage.miniature).accessibilityHidden(stage.miniature)
+            .accessibilityElement().accessibilityLabel(movie.title).accessibilityIdentifier("heroTouch")
+            .accessibilityAddTraits(.isButton).accessibilityAction { app.show(movie,"hero"+movie.id) }
+    }
+    private func actions(_ movie: Movie) -> some View {
+        HStack(spacing:10) {
+            Button { app.play(movie) } label: { Label(playText(movie),systemImage:"play.fill").cta() }
+                .accessibilityIdentifier("play")
+            Button { app.show(movie,"hero"+movie.id) } label: { Image(systemName:"info").iconButton(48) }
+                .accessibilityIdentifier("details").accessibilityLabel("详情")
+        }.padding(.horizontal,24)
+    }
+    private var rails: some View {
+        VStack(spacing:24) {
+            ContinueRail(portal:portal)
+            if !app.wall.isEmpty { Rail(shelf:Shelf(id:"personal",title:"我的片库",items:app.wall),portal:portal) }
+            ForEach(app.home.shelves) { shelf in Rail(shelf:shelf,portal:portal) }
+        }.padding(.bottom,144).frame(maxWidth:.infinity)
+            .background {
+                VStack(spacing:0) {
+                    LinearGradient(colors:[.clear,Ink.black.opacity(0.53),Ink.black.opacity(0.95)],startPoint:.top,endPoint:.bottom)
+                        .frame(height:110)
+                    Ink.black.opacity(0.95)
+                }.padding(.top,-110).opacity(stage.fold).allowsHitTesting(false)
+            }
     }
     func playText(_ movie: Movie) -> String {
         guard let item = app.resume(movie),let record = app.history[item.id] else { return "播放" }
@@ -338,15 +427,14 @@ private struct Hero: View {
     @Environment(\.accessibilityReduceMotion) private var reduce
     let films: [Movie]
     let movie: Movie
-    @Binding var page: Int
+    let page: Int
     let spin: Double
     let width: CGFloat
+    let height: CGFloat
+    let delta: CGSize
     @StateObject private var tilt = Tilt()
-    @GestureState private var delta = CGSize.zero
     private var x: CGFloat { min(1,max(-1,tilt.vector.width + delta.width/125)) }
     private var y: CGFloat { min(1,max(-1,tilt.vector.height + delta.height/180)) }
-    private var height: CGFloat { min(400,max(375,width*1.02)) }
-    func step(_ d: Int) { withAnimation(Motion.stage) { page = (page+films.count+d)%films.count } }
     var body: some View {
         ZStack {
             if films.count > 1 {
@@ -355,21 +443,12 @@ private struct Hero: View {
                     Artwork(movie:neighbor).frame(width:width*0.48,height:height*0.80)
                         .continuous(26).rotation3DEffect(.degrees(Double(d)*(-26)),axis:(x:0,y:1,z:0))
                         .blur(radius:1.35).opacity(0.58).offset(x:CGFloat(d)*width*0.64+delta.width*0.12)
-                        .onTapGesture { step(d) }
                 }
             }
             card.rotation3DEffect(.degrees(Double(x)*10+spin),axis:(x:0,y:1,z:0),perspective:0.52)
                 .rotation3DEffect(.degrees(Double(y)*(-7)),axis:(x:1,y:0,z:0),perspective:0.5)
                 .offset(x:delta.width*0.25)
-                .onTapGesture { app.show(movie,"hero"+movie.id) }
-                .onLongPressGesture(minimumDuration:0.32) { app.show(movie,"hero"+movie.id,hold:true) }
-        }.frame(width:width,height:height).contentShape(Rectangle())
-            .simultaneousGesture(DragGesture(minimumDistance:8).updating($delta) { v,s,_ in
-                if abs(v.translation.width) > abs(v.translation.height) { s = v.translation }
-            }.onEnded { v in
-                let d = v.translation
-                if abs(d.width) > 40 && abs(d.width) > abs(d.height) { step(d.width < 0 ? 1:-1) }
-            })
+        }.frame(width:width,height:height)
             .onAppear { if !reduce { tilt.start() } }.onDisappear { tilt.stop() }
     }
     private var card: some View {

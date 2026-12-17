@@ -271,7 +271,7 @@ struct Profile: View {
                             check = UUID()
                             Task { await app.refresh(); app.notice(app.offline ? "暂未连接影片服务":"片库已同步") }
                         }.padding(12).bubble()
-                        Text("Prism · 3.1").font(.caption).foregroundStyle(Ink.secondary)
+                        Text("Prism · 3.2").font(.caption).foregroundStyle(Ink.secondary)
                     }.padding(20).pane().id("service")
                 }.padding(.horizontal,20).font(Ink.card)
                 Rail(shelf:Shelf(id:"watch",title:"我的片单",items:app.catalogue.filter { app.favorites.contains($0.id) }),portal:portal)

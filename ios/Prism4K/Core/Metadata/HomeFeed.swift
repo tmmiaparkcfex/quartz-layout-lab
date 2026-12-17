@@ -1,0 +1,157 @@
+import Foundation
+
+// Display-only data. Movie.CodingKeys deliberately excludes the library's
+// local identity; no LibraryEntry, provider handles or playback tickets here.
+struct HomeSnapshot {
+    var cache = EngineCache()
+    let service: String
+    static let path = "MetadataCache/home-snapshot.json"
+    private static let cap = 8_388_608
+    private struct Page: Codable {
+        let version: Int
+        let scope: String
+        let hero_banners: [Movie]
+        let shelves: [Shelf]
+    }
+
+    func read() -> Home? {
+        let file = cache.url(Self.path)
+        guard let size = try? file.resourceValues(forKeys:[.fileSizeKey]).fileSize, size <= Self.cap,
+              let page: Page = cache.load(Self.path), page.version == 1,
+              page.scope == service.fingerprint else { return nil }
+        let home = Home(hero_banners:page.hero_banners,shelves:page.shelves).normalized
+        return home.isEmpty ? nil : home.forDisk
+    }
+
+    @discardableResult func write(_ value: Home) -> Bool {
+        let clean = value.normalized.forDisk
+        guard !clean.isEmpty else { return false }
+        let page = Page(version:1,scope:service.fingerprint,hero_banners:clean.hero_banners,shelves:clean.shelves)
+        do {
+            let bytes = try JSONEncoder().encode(page)
+            guard bytes.count <= Self.cap else { return false }
+            try cache.write(bytes,Self.path) // atomic replacement
+            return true
+        } catch { return false }
+    }
+}
+
+private extension Movie {
+    var forDisk: Movie {
+        // Do not serialize userinfo, access/signature queries or fragments,
+        // including those in nested credits, recommendations and episode art.
+        func art(_ value: String?) -> String? {
+            guard let value, let url = URL(string:value), Endpoint.valid(url), url.query == nil,
+                  url.scheme == "https" || Endpoint.isLocal(url) else { return nil }
+            return value
+        }
+        var m = self
+        m.logo_url = art(logo_url)
+        m.poster_url = art(poster_url)
+        m.backdrop_url = art(backdrop_url)
+        m.cast = cast?.map { var c = $0; c.profile_url = art(c.profile_url); return c }
+        m.seasons = seasons?.map { s in
+            var result = s
+            result.episodes = s.episodes.map { var e = $0; e.still_url = art(e.still_url); return e }
+            return result
+        }
+        m.recommendations = recommendations?.filter { $0.localID == nil }.map(\.forDisk)
+        m.similar = similar?.filter { $0.localID == nil }.map(\.forDisk)
+        return m
+    }
+}
+
+private extension Home {
+    var isEmpty: Bool { hero_banners.isEmpty && shelves.isEmpty }
+    var forDisk: Home {
+        Home(hero_banners:hero_banners.map(\.forDisk),shelves:shelves.map {
+            Shelf(id:$0.id,title:$0.title,items:$0.items.map(\.forDisk))
+        })
+    }
+    // First nonempty shelf wins by both logical slot and stable identity.
+    // Swift's stable sort leaves custom server lanes in their supplied order.
+    var normalized: Home {
+        func distinct(_ movies: [Movie]) -> [Movie] {
+            var ids = Set<String>()
+            return movies.filter { $0.localID == nil && $0.eligible && !$0.title.isEmpty && ids.insert($0.id).inserted }
+        }
+        var ids = Set<String>(), titles = Set<String>()
+        var rows = [Shelf]()
+        for shelf in shelves {
+            let name = ShelfCopy.clean(shelf.title)
+            guard !name.isEmpty, !shelf.id.isEmpty, !ids.contains(shelf.id), !titles.contains(name) else { continue }
+            let movies = distinct(shelf.items)
+            guard !movies.isEmpty else { continue }
+            ids.insert(shelf.id)
+            titles.insert(name)
+            rows.append(Shelf(id:shelf.id,title:name,items:movies))
+        }
+        rows.sort { (ShelfCopy.order.firstIndex(of:$0.title) ?? 99) < (ShelfCopy.order.firstIndex(of:$1.title) ?? 99) }
+        return Home(hero_banners:distinct(hero_banners),shelves:rows)
+    }
+}
+
+@MainActor final class HomeFeed {
+    typealias Publish = (Home,Bool) -> Void
+    private var generation = UUID()
+    private var scope: String?
+    private var current = Home(hero_banners:[],shelves:[])
+    private enum Update {
+        case server(Home?)
+        case lane(Int,Shelf?)
+    }
+
+    // Called synchronously from Cinema's initializer, before SwiftUI builds
+    // the first view or launches .task (including any library refresh).
+    func restore(_ snapshot: HomeSnapshot, publish: Publish) {
+        generation = UUID()
+        scope = snapshot.service
+        current = snapshot.read() ?? Home(hero_banners:[],shelves:[])
+        publish(current,true)
+    }
+
+    @discardableResult
+    func refresh(_ snapshot: HomeSnapshot, server: @escaping @Sendable () async -> Home?,
+                 collection: @escaping @Sendable (Int) async -> Shelf?, publish: Publish) async -> Bool {
+        if scope != snapshot.service { restore(snapshot,publish:publish) }
+        let token = UUID()
+        generation = token
+        let stale = current
+        var backend = Home(hero_banners:[],shelves:[])
+        var offline = true
+        var lanes = [Int:Shelf]()
+        return await withTaskGroup(of:Update.self) { group in
+            group.addTask { .server(await server()) }
+            for i in BuiltInTMDBScraper.collections.indices {
+                group.addTask { .lane(i,await collection(i)) }
+            }
+            for await update in group {
+                guard token == generation, !Task.isCancelled else { group.cancelAll(); return false }
+                switch update {
+                case .server(let page):
+                    offline = page == nil
+                    if let page { backend = page.normalized }
+                case .lane(let i, let lane):
+                    guard let lane, !lane.items.isEmpty else { continue }
+                    lanes[i] = lane
+                }
+                // Never let completion order decide priority: fresh backend >
+                // indexed TMDB lanes > missing slots from this service only.
+                let live = backend.shelves + lanes.keys.sorted().compactMap { lanes[$0] }
+                var next = Home(hero_banners:backend.hero_banners,shelves:live + stale.shelves).normalized
+                if next.hero_banners.isEmpty {
+                    if live.isEmpty { next.hero_banners = stale.hero_banners }
+                    else {
+                        let heroes = Home(hero_banners:live.flatMap(\.items),shelves:[]).normalized.hero_banners
+                        next.hero_banners = heroes.isEmpty ? stale.hero_banners : Array(heroes.prefix(8))
+                    }
+                }
+                current = next
+                publish(next,offline)
+            }
+            guard generation == token, !Task.isCancelled else { return false }
+            if !backend.isEmpty || !lanes.isEmpty { snapshot.write(current) }
+            return true
+        }
+    }
+}

@@ -128,8 +128,8 @@ struct Selection: Identifiable {
         return items[index+1]
     }
 }
-struct Shelf: Decodable, Identifiable { let id: String; var title: String; var items: [Movie] }
-struct Home: Decodable { var hero_banners: [Movie]; var shelves: [Shelf] }
+struct Shelf: Codable, Identifiable { let id: String; var title: String; var items: [Movie] }
+struct Home: Codable { var hero_banners: [Movie]; var shelves: [Shelf] }
 struct BindingInfo: Encodable { let provider: Drive; var is_vip = false }
 struct ResolveRequest: Encodable {
     let item: Selection
@@ -218,8 +218,22 @@ struct PrismAPI {
         }
         return req
     }
-    func home() async throws -> Home {
-        let data = try await PrivateHTTP.fetch(request("home"))
+    func home(transport: Transport = Transport()) async throws -> Home {
+        var request = try request("home")
+        request.timeoutInterval = 2.5
+        let probe = request
+        // URLSession's request timeout resets on activity. Also bound wall time
+        // on a slow trickle, cancelling the actual transfer, not just its UI.
+        let data = try await withThrowingTaskGroup(of:Data.self) { group in
+            group.addTask { try await transport.data(probe,limit:8_388_608) }
+            group.addTask {
+                try await Task.sleep(for:.milliseconds(2500))
+                throw URLError(.timedOut)
+            }
+            defer { group.cancelAll() }
+            guard let result = try await group.next() else { throw CancellationError() }
+            return result
+        }
         var home = try JSONDecoder().decode(Home.self, from: data)
         home.hero_banners = home.hero_banners.filter(\.eligible)
         home.shelves = home.shelves.compactMap {

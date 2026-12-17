@@ -87,7 +87,10 @@ struct EngineHTTP {
             req.httpBody = post
             req.setValue("application/json",forHTTPHeaderField:"Content-Type")
         }
-        return try await transport.data(req,limit:limit)
+        let reply = try await transport.send(req,limit:limit)
+        if reply.code == 429, url.host == "api.themoviedb.org" { throw PrismError.quota }
+        guard (200..<300).contains(reply.code) else { throw PrismError.denied }
+        return reply.data
     }
     func json(_ address: String, _ query: [String:String] = [:], headers: [String:String] = [:], post: Data? = nil) async throws -> ObjectMap {
         let data = try await bytes(address,query,headers:headers,post:post)
@@ -106,7 +109,20 @@ enum NavigationOrbit {
         if abs(x) > abs(y) { return x < 0 ? 1:3 }
         return nil
     }
-    static func depth(_ offset: Double) -> Double { min(1,max(0,-offset/240)) }
+    static func depth(_ offset: Double) -> Double { HomeStage(scrollOffset:-offset).fold }
+    static let shadeHeight = 240.0
+    static let shadeStops = [(0.0,0.78),(140.0,0.36),(shadeHeight,0.0)]
+}
+
+struct HomeStage {
+    let fold: Double
+    init(scrollOffset: Double) { fold = min(1,max(0,scrollOffset/240)) }
+    var degrees: Double { -22*fold }
+    var scale: Double { 1-0.26*fold }
+    var blur: Double { 10*fold }
+    var opacity: Double { 1-0.65*fold }
+    var miniature: Bool { fold > 0.62 }
+    static func capsuleWidth(_ width: Double) -> Double { min(204,max(0,width-208)) }
 }
 
 enum ShelfCopy {

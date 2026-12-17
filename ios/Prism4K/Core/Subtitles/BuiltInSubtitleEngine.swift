@@ -75,7 +75,7 @@ struct BuiltInSubtitleEngine {
     }
     private func openSubtitles(_ item: Selection) async throws -> (Data,String)? {
         let base = "https://api.opensubtitles.com/api/v1/"
-        let h = ["Api-Key":openKey,"User-Agent":"Prism4K v3.1"]
+        let h = ["Api-Key":openKey,"User-Agent":"Prism4K v3.2"]
         var q = ["query":item.key.title,"languages":"zh-cn,zh-tw,en"]
         if let season = item.season { q["season_number"] = String(season) }
         if let ep = item.episode { q["episode_number"] = String(ep.number) }
