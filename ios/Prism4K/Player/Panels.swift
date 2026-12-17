@@ -222,8 +222,10 @@ private struct CommentPanel: View {
                 .onChange(of:player.commentsConfig.enabled) { _,on in
                     if on && player.comments.isEmpty { player.match() }
                 }
-            Text("\(player.comments.count) 条 · "+player.commentStatus).font(.caption).foregroundStyle(Ink.cyan)
-            Button { edit.toggle() } label: { Label("手动重匹配",systemImage:"arrow.clockwise").padding(10).bubble() }
+            ViewThatFits(in:.horizontal) {
+                HStack(spacing:8) { status.fixedSize(); Spacer(minLength:0); rematch.fixedSize() }
+                VStack(alignment:.leading,spacing:8) { status; rematch }
+            }
             if edit {
                 TextField("片名",text:$title).padding(8).pane(12)
                 HStack {
@@ -252,6 +254,12 @@ private struct CommentPanel: View {
             season = player.item.season.map(String.init) ?? ""
             episode = player.item.episode.map { String($0.number) } ?? ""
         }
+    }
+    private var status: some View {
+        Text("\(player.comments.count) 条 · "+player.commentStatus).font(.caption).foregroundStyle(Ink.cyan)
+    }
+    private var rematch: some View {
+        Button { edit.toggle() } label: { Label("手动重匹配",systemImage:"arrow.clockwise").padding(10).bubble() }
     }
     func row(_ name: String,_ value: Binding<Double>,_ bounds: ClosedRange<Double>,_ step: Double) -> some View {
         VStack(spacing:5) {

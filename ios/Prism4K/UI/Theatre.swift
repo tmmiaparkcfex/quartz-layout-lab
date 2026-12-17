@@ -18,8 +18,14 @@ struct Theatre: View {
                     default: HomeScreen(portal:portal)
                     }
                     if app.expanded == nil && app.detail == nil {
-                        LinearGradient(colors:[.clear,Ink.black.opacity(0.84)],startPoint:.top,endPoint:.bottom)
-                            .frame(height:88).ignoresSafeArea(edges:.bottom).allowsHitTesting(false)
+                        GeometryReader { geo in
+                            VStack(spacing:0) {
+                                Spacer(minLength:0)
+                                LinearGradient(colors:[.clear,Ink.black.opacity(0.94)],startPoint:.top,endPoint:.bottom)
+                                    .frame(height:88)
+                                Ink.black.opacity(0.94).frame(height:geo.safeAreaInsets.bottom)
+                            }.frame(width:geo.size.width,height:geo.size.height+geo.safeAreaInsets.bottom)
+                        }.allowsHitTesting(false).accessibilityHidden(true)
                         GravityCore()
                     }
                 }

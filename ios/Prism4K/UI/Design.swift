@@ -255,7 +255,7 @@ private struct CrystalRim: View {
         TimelineView(.animation(minimumInterval:1/24,paused:reduce)) { stamp in
             let angle = stamp.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy:6)*60
             RoundedRectangle(cornerRadius:radius,style:.continuous)
-                .stroke(AngularGradient(colors:[Ink.cyan,Ink.violet,Ink.gold,Ink.cyan],center:.center,angle:.degrees(angle)),lineWidth:1.1)
+                .strokeBorder(AngularGradient(colors:[Ink.cyan,Ink.violet,Ink.gold,Ink.cyan],center:.center,angle:.degrees(angle)),lineWidth:1.1)
                 .opacity(0.76).shadow(color:Ink.cyan.opacity(0.45),radius:6)
         }
     }
