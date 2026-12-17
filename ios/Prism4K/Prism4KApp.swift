@@ -344,7 +344,7 @@ struct FocusCard {
         guard m.tmdb_id > 0 else { return nil }
         return library.values.lazy.filter {
             $0.movie.tmdb_id == m.tmdb_id && $0.movie.media_type == m.media_type &&
-            ($0.subscription?.drive == nil || drives.contains($0.subscription!.drive!)) &&
+            ($0.subscription?.drive == nil || self.drives.contains($0.subscription!.drive!)) &&
             (selection?.episode == nil || ($0.movie.fileSeason == selection?.season && $0.movie.fileEpisode == selection?.episode?.number))
         }.map(\.movie).min { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
