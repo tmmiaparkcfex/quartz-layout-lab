@@ -217,7 +217,7 @@ struct JSSpiderEngine {
         }
         context.setObject(unsafeBitCast(native,to:AnyObject.self),forKeyedSubscript:"__nativeReq" as NSString)
         let bootstrap = #"""
-        var __prismBase = \(String(reflecting:base));
+        var __prismBase = \#(String(reflecting:base));
         function __prismCallReq(url, options) {
             options = options || {};
             var headers = options.headers || {};
