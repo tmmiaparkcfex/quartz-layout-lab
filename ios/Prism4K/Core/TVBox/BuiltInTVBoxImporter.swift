@@ -11,11 +11,13 @@ struct TVBoxVideo: Equatable {
 
 struct TVBoxReport {
     var videos = [TVBoxVideo]()
-    var android = 0, lives = 0, skipped = 0, failed = 0, fetched = 0
+    var android = 0, lives = 0, skipped = 0, fetched = 0
+    var unreadable = 0, malformed = 0
+    var failed: Int { unreadable + malformed }
     var message: String {
         let jar = android > 0 ? "跳过 \(android) 个安卓 JAR 站点（iOS 无法执行），" : ""
         let imported = videos.isEmpty ? "未发现可导入项目":"已导入 \(videos.count) 条（直播 \(videos.filter(\.live).count) 条）"
-        return "\(jar)发现 \(lives) 个直播源。\(imported)，另跳过 \(skipped) 项；子源读取 \(fetched) 个，失败 \(failed) 个。仅解析清单，未验证播放。支持苹果 CMS、T4 HTTP、M3U 与 JSON。"
+        return "\(jar)发现 \(lives) 个直播源。\(imported)，另跳过 \(skipped) 项；子源解析 \(fetched) 个，读取失败 \(unreadable) 个，格式错误 \(malformed) 个。未探测各条链接，未验证播放。支持苹果 CMS、T4 HTTP、M3U 与 JSON。"
     }
 }
 
@@ -36,6 +38,21 @@ struct BuiltInTVBoxImporter {
     private struct Page {
         var report = TVBoxReport()
         var feeds = [Feed]()
+    }
+    private enum Child {
+        case parsed(Page), unreadable, malformed
+    }
+    // EXTINF attribute values (including logo URLs) can contain commas.
+    private static func channelTitle(_ entry: String) -> String {
+        var quote: Character?
+        for index in entry.indices {
+            let ch = entry[index]
+            if let open = quote {
+                if ch == open { quote = nil }
+            } else if ch == "\"" || ch == "'" { quote = ch }
+            else if ch == "," { return entry[entry.index(after:index)...].trimmingCharacters(in:.whitespaces) }
+        }
+        return ""
     }
     private func parse(_ bytes: Data, base: URL?, live: Bool = false) throws -> Page {
         guard bytes.count <= Self.cap, let raw = String(data:bytes,encoding:.utf8) else { throw PrismError.malformed }
@@ -90,7 +107,7 @@ struct BuiltInTVBoxImporter {
                 guard let entry = info else { continue }
                 info = nil
                 let logo = entry.capture(#"tvg-logo\s*=\s*["']([^"']+)["']"#,1) ?? ""
-                let name = entry.components(separatedBy:",").dropFirst().joined(separator:",").trimmingCharacters(in:.whitespaces)
+                let name = Self.channelTitle(entry)
                 let fallback = entry.capture(#"tvg-name\s*=\s*["']([^"']+)["']"#,1) ?? ""
                 add(line,name.isEmpty ? fallback:name,"",entry,logo,true)
             }
@@ -159,7 +176,8 @@ struct BuiltInTVBoxImporter {
         let client = SubscriptionHTTP(transport:http.transport)
         let root: Page
         var visited = Set<URL>()
-        if raw.hasPrefix("https://") || raw.hasPrefix("http://") {
+        let prefix = raw.prefix(8).lowercased()
+        if prefix.hasPrefix("https://") || prefix.hasPrefix("http://") {
             guard let url = SubscriptionHTTP.resolve(raw,from:nil) else { throw PrismError.denied }
             let reply = try await client.get(url)
             visited.insert(url)
@@ -178,20 +196,27 @@ struct BuiltInTVBoxImporter {
             for index in stride(from:0,to:queue.count,by:4) {
                 try Task.checkCancellation()
                 let batch = queue[index..<min(index+4,queue.count)]
-                let pages = await withTaskGroup(of:(Int,Page?).self) { group in
+                let pages = await withTaskGroup(of:(Int,Child).self) { group in
                     for (i,source) in batch.enumerated() {
                         group.addTask {
-                            guard let reply = try? await client.get(source.url) else { return (i,nil) }
-                            return (i,try? parse(reply.data,base:reply.response.url ?? source.url,live:source.live))
+                            guard let reply = try? await client.get(source.url) else { return (i,.unreadable) }
+                            guard let page = try? parse(reply.data,base:reply.response.url ?? source.url,live:source.live)
+                            else { return (i,.malformed) }
+                            return (i,.parsed(page))
                         }
                     }
-                    var list = [(Int,Page?)]()
+                    var list = [(Int,Child)]()
                     for await page in group { list.append(page) }
                     return list.sorted { $0.0 < $1.0 }
                 }
                 try Task.checkCancellation()
-                for (_,page) in pages {
-                    guard let page else { result.failed += 1; continue }
+                for (_,child) in pages {
+                    let page: Page
+                    switch child {
+                    case .unreadable: result.unreadable += 1; continue
+                    case .malformed: result.malformed += 1; continue
+                    case .parsed(let value): page = value
+                    }
                     result.fetched += 1
                     result.android += page.report.android
                     result.lives += page.report.lives

@@ -33,7 +33,7 @@ struct Peek: View {
                             }
                         } label: {
                             let saved = app.favorites.contains(movie.id)
-                            Label(["立即播放",saved ? "移出片单":"加入片单","查看全部信息"][i],
+                            Label([app.needsSource(movie) ? "选择播放来源":"立即播放",saved ? "移出片单":"加入片单","查看全部信息"][i],
                                   systemImage:["play.fill","star.fill","info.circle"][i])
                                 .font(Ink.card).frame(maxWidth:.infinity).frame(height:48).bubble()
                         }.rise(i,0.04)
@@ -83,7 +83,7 @@ struct Detail: View {
                                 .padding(16).pane(18).transition(.scale(scale:0.86,anchor:.topLeading).combined(with:.opacity))
                         }
                         Button { app.play(m) } label: {
-                            Label(m.referenceOnly ? "选择播放来源" : progress.map { "继续播放 · "+clockText($0.time) } ?? "播放",systemImage:"play.fill").cta()
+                            Label(app.needsSource(m) ? "选择播放来源" : progress.map { "继续播放 · "+clockText($0.time) } ?? "播放",systemImage:"play.fill").cta()
                         }.accessibilityIdentifier("detailPlay").rise(3)
                         if let overview = m.overview { Text(overview).font(Ink.card).lineSpacing(5).foregroundStyle(Ink.secondary).rise(4) }
                     }.padding(.horizontal,20).padding(.top,-64)

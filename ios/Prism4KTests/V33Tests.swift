@@ -112,6 +112,53 @@ final class V33Tests: XCTestCase {
         XCTAssertTrue(empty.message.contains("未发现"))
     }
 
+    func testQuotedEXTINFAndChildDiagnostics() async throws {
+        MockHTTP.reply = { req in
+            XCTAssertEqual(req.url?.scheme,"https")
+            XCTAssertNil(req.value(forHTTPHeaderField:"Cookie"))
+            switch req.url?.path {
+            case "/catalog":
+                return Stub(#"{"lives":["a.m3u","b.m3u","c.m3u"]}"#)
+            case "/a.m3u":
+                return Stub("#EXTM3U\n#EXTINF:-1 tvg-logo=\"a,b.png\" group-title='North,East',News, HD\nHTtPs://cdn.invalid/a.m3u8")
+            case "/b.m3u": return Stub("not json")
+            case "/c.m3u": return Stub("",code:503)
+            default: XCTFail("unexpected child or media request"); throw PrismError.denied
+            }
+        }
+        let report = try await importer.report("HtTpS://feed.invalid/catalog")
+        XCTAssertEqual(report.fetched,1)
+        XCTAssertEqual(report.unreadable,1)
+        XCTAssertEqual(report.malformed,1)
+        XCTAssertEqual(report.failed,2)
+        XCTAssertEqual(report.videos.map(\.name),["News, HD"])
+        XCTAssertEqual(report.videos.first?.logo?.lastPathComponent,"a,b.png")
+        XCTAssertEqual(report.videos.first?.url.scheme,"https")
+        XCTAssertTrue(report.message.contains("读取失败 1 个，格式错误 1 个"))
+        XCTAssertFalse(report.message.contains("invalid"))
+    }
+
+    func testExpiredArtworkCannotReplaceOfflineSeed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let cache = EngineCache(root:root)
+        let scraper = BuiltInTMDBScraper(key:"fixture",http:http,cache:cache)
+        let link = "https://image.tmdb.org/t/p/w780/no-cover.jpg"
+        let film = Movie(tmdb_id:55,media_type:"movie",title:"Cached",poster_url:link)
+        cache.save([film],"MetadataCache/shelf-0.json")
+        MockHTTP.reply = { _ in throw PrismError.denied }
+        let missing = await scraper.collection(0)
+        XCTAssertNil(missing)
+        try cache.write(Data("invalid JPEG".utf8),"MetadataCache/Art/"+link.fingerprint)
+        let corrupt = await scraper.collection(0)
+        XCTAssertNil(corrupt)
+        let stored: [Movie]? = cache.load("MetadataCache/shelf-0.json")
+        XCTAssertEqual(stored?.first?.id,film.id)
+        MockHTTP.reply = { _ in Stub(#"{"results":[{"id":123,"title":"Recovered","poster_path":"/p.jpg"}]}"#) }
+        let online = await scraper.collection(0)
+        XCTAssertEqual(online?.items.first?.title,"Recovered")
+    }
+
     func testIsolatedHTTPRedirectAndWire() async throws {
         for host in ["localhost","[::1]","[::ffff:127.0.0.1]","192.168.1.1","172.16.0.1","127.1","127.0.0.2",
                      "10.0.0.1","0177.0.0.1","2130706433","0x7f000001","169.254.169.254","a.local","foo.localhost"] {

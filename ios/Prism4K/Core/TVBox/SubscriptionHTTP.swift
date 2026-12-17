@@ -25,7 +25,9 @@ struct SubscriptionHTTP {
     }
 
     static func allowed(_ url: URL) -> Bool {
-        guard Endpoint.valid(url), let host = url.host?.lowercased(), !Endpoint.isLocal(url),
+        // The wire client selects TLS and its port by exact scheme.
+        guard url.scheme == "https" || url.scheme == "http",
+              Endpoint.valid(url), let host = url.host?.lowercased(), !Endpoint.isLocal(url),
               url.absoluteString.utf8.count <= 4096, host.utf8.count <= 253,
               !url.absoluteString.contains("\\"), !url.absoluteString.lowercased().contains("%5c") else { return false }
         if publicIPv4(host) { return true }
@@ -42,7 +44,10 @@ struct SubscriptionHTTP {
         let raw = string.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !raw.isEmpty, raw.utf8.count <= 4096, !raw.contains("\\"),
               !raw.hasPrefix("?"), !raw.hasPrefix("#"), !raw.contains("|"),
-              let url = URL(string:raw,relativeTo:base)?.absoluteURL, allowed(url),
+              let resolved = URL(string:raw,relativeTo:base)?.absoluteURL,
+              var parts = URLComponents(url:resolved,resolvingAgainstBaseURL:false) else { return nil }
+        parts.scheme = resolved.scheme?.lowercased()
+        guard let url = parts.url, allowed(url),
               !["jar","dex","class","py","js","mjs","lua","exe","dylib","apk","so"].contains(url.pathExtension.lowercased())
         else { return nil }
         return url

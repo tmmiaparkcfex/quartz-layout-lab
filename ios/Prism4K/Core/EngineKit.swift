@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(ImageIO)
+import ImageIO
+#endif
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -57,6 +60,19 @@ struct EngineCache {
     var root: URL = (FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first ??
                      FileManager.default.temporaryDirectory).appendingPathComponent("Prism4K",isDirectory:true)
     func url(_ path: String) -> URL { root.appendingPathComponent(path) }
+    func artwork(_ link: String) -> Data? {
+        let file = url("MetadataCache/Art/"+link.fingerprint)
+        guard let bytes = try? file.resourceValues(forKeys:[.fileSizeKey]).fileSize,
+              (1...12_582_912).contains(bytes),
+              let data = try? Data(contentsOf:file,options:.mappedIfSafe), data.count == bytes else { return nil }
+        #if canImport(ImageIO)
+        guard let source = CGImageSourceCreateWithData(data as CFData,nil),
+              CGImageSourceGetCount(source) > 0, CGImageSourceGetStatus(source) == .statusComplete else { return nil }
+        #else
+        guard data.starts(with:[0xff,0xd8,0xff]) || data.starts(with:[0x89,0x50,0x4e,0x47]) else { return nil }
+        #endif
+        return data
+    }
     func write(_ bytes: Data,_ path: String) throws {
         let file = url(path)
         try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)

@@ -157,8 +157,7 @@ final class ArtworkCache: @unchecked Sendable {
         func load(_ link: String?,key: String,limit: Int) {
             guard images.object(forKey:key as NSString) == nil, let link, let url = URL(string:link),
                   url.scheme == "https", (url.host == "image.tmdb.org" || PublicDiscovery.cover(url)), Endpoint.valid(url),
-                  let data = try? Data(contentsOf:cache.url("MetadataCache/Art/"+link.fingerprint)),
-                  data.count <= 12_582_912 else { return }
+                  let data = cache.artwork(link) else { return }
             _ = try? decode(data,key,limit)
         }
         var seen = Set<String>()
@@ -182,7 +181,7 @@ final class ArtworkCache: @unchecked Sendable {
         let cache = EngineCache()
         let path = "MetadataCache/Art/"+url.absoluteString.fingerprint
         let persist = headers.isEmpty && url.query == nil && (url.host == "image.tmdb.org" || PublicDiscovery.cover(url))
-        if persist, let saved = try? Data(contentsOf:cache.url(path)), let pic = try? decode(saved,key,maxPixels) { return pic }
+        if persist, let saved = cache.artwork(url.absoluteString), let pic = try? decode(saved,key,maxPixels) { return pic }
         let bytes = try await Transport().data(req,limit:12_582_912)
         try Task.checkCancellation()
         let pic = try decode(bytes,key,maxPixels)

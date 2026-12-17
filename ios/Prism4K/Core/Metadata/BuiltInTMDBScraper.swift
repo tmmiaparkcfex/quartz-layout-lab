@@ -135,13 +135,21 @@ struct BuiltInTMDBScraper {
         let location = "MetadataCache/shelf-\(index).json"
         let fallback: [Movie]? = cache.load(location)
         let stamp = try? cache.url(location).resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate
-        var items = fallback ?? []
-        if items.isEmpty || (stamp?.timeIntervalSinceNow ?? -.infinity) < -86400 {
-            if let data = try? await fetch(path,genre.isEmpty ? [:] : ["with_genres":genre]) {
-                let results = data.rows("results").compactMap { card($0,type:path.hasPrefix("tv/") ? "tv":"movie") }
-                if !results.isEmpty && !Task.isCancelled { items = results; cache.save(items,location) }
-            }
+        // A cache hit without artwork must not displace the illustrated
+        // offline stage as though it were a successful network refresh.
+        if let items = fallback, let first = items.first, first.eligible,
+           (stamp?.timeIntervalSinceNow ?? -.infinity) >= -86400,
+           let link = first.poster_url ?? first.backdrop_url,
+           cache.artwork(link) != nil {
+            return Shelf(id:"tmdb-\(index)",title:title,items:items)
         }
-        return items.isEmpty ? nil : Shelf(id:"tmdb-\(index)",title:title,items:items)
+        // HomeFeed owns the existing snapshot; nil leaves those rows intact
+        // and allows the public fallback to run for the two discovery slots.
+        guard let data = try? await fetch(path,genre.isEmpty ? [:] : ["with_genres":genre]) else { return nil }
+        let results = data.rows("results").compactMap { card($0,type:path.hasPrefix("tv/") ? "tv":"movie") }
+            .filter { $0.poster_url != nil || $0.backdrop_url != nil }
+        guard !results.isEmpty, !Task.isCancelled else { return nil }
+        cache.save(results,location)
+        return Shelf(id:"tmdb-\(index)",title:title,items:results)
     }
 }

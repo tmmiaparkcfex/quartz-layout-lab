@@ -144,7 +144,7 @@ struct FocusCard {
         #else
         self.homeCache = homeCache
         #endif
-        favoriteCards = homeCache.load("MetadataCache/favorites.json") ?? []
+        favoriteCards = self.homeCache.load("MetadataCache/favorites.json") ?? []
         watched.formUnion(history.keys.compactMap { $0.split(separator:":").first.map(String.init) })
         boot()
     }
@@ -317,13 +317,24 @@ struct FocusCard {
             if hold { preview = card } else { preview = nil; detail = card }
         }
     }
+    // All entry points use the same availability rule, including offline
+    // TMDB results. A metadata ID alone is not a playable source.
+    private func localMatch(_ m: Movie) -> Movie? {
+        guard m.tmdb_id > 0 else { return nil }
+        return library.values.lazy.filter {
+            $0.movie.tmdb_id == m.tmdb_id && $0.movie.media_type == m.media_type && $0.subscription?.drive == nil
+        }.map(\.movie).min { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+    func needsSource(_ m: Movie) -> Bool {
+        m.localID == nil && (offline || m.referenceOnly) && localMatch(m) == nil
+    }
     func play(_ m: Movie, selection: Selection? = nil) {
         if let subscription = library[m.id]?.subscription, let drive = subscription.drive {
             notice(drive.name+" · 暂无分享接收权限，可从官方应用保存后导入",seconds:3)
             return
         }
         if m.localID == nil && (offline || m.referenceOnly) {
-            if let local = wall.first(where:{ m.tmdb_id > 0 && $0.tmdb_id == m.tmdb_id && $0.media_type == m.media_type }) { play(local) }
+            if let local = localMatch(m) { play(local) }
             else { withAnimation(Motion.stage) { sourceGuide = true } }
             return
         }

@@ -413,7 +413,7 @@ private struct HomeScreen: View {
             }
     }
     func playText(_ movie: Movie) -> String {
-        if movie.referenceOnly { return "选择播放来源" }
+        if app.needsSource(movie) { return "选择播放来源" }
         guard let item = app.resume(movie),let record = app.history[item.id] else { return "播放" }
         return "继续播放 · "+clockText(record.time)
     }

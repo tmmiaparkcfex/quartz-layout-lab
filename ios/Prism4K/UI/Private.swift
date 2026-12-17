@@ -68,6 +68,7 @@ struct AddSource: View {
     var tvFields: some View {
         VStack(spacing:10) {
             TextField("订阅地址、JSON 或 M3U",text:$entry.address,axis:.vertical)
+                .accessibilityIdentifier("subscriptionInput")
                 .lineLimit(2...4).padding(12).pane(16).textInputAutocapitalization(.never).autocorrectionDisabled()
             Text("苹果 CMS · T4 HTTP · M3U · JSON。不执行安卓 JAR。仅添加信任的订阅，HTTP 明文可能被篡改。").font(.caption).foregroundStyle(Ink.secondary)
             CrystalToggle("仅保留 4K 片源",isOn:$require4K).accessibilityIdentifier("filter4K")
@@ -97,6 +98,8 @@ struct AddSource: View {
         task = Task {
             do { try await app.add(value) }
             catch let failure as ImportFailure { status = failure.detail }
+            catch PrismError.malformed where value.kind == .tvbox { status = "无法解析订阅，请核对 CMS、T4、M3U 或 JSON 格式与大小" }
+            catch PrismError.denied where value.kind == .tvbox { status = "订阅不可访问或地址受限，请检查公开 HTTP / HTTPS 地址及重定向" }
             catch PrismError.empty { status = "没有可导入的视频或分享链接，请检查筛选条件" }
             catch PrismError.reauthorize { app.drives = Drives.bound; status = "授权已失效，请重新扫码" }
             catch { if !Task.isCancelled { status = "连接未完成，请核对地址、权限和凭据" } }

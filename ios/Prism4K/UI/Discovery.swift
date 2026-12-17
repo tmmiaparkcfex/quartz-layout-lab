@@ -201,7 +201,7 @@ struct Finder: View {
         }
     }
     private var hits: [Movie] {
-        let local = app.catalogue.filter { $0.title.localizedCaseInsensitiveContains(term) || $0.original_title?.localizedCaseInsensitiveContains(term) == true }
+        let local = (app.catalogue + BuiltInSeedCatalog.films + app.favoriteCards).filter { $0.title.localizedCaseInsensitiveContains(term) || $0.original_title?.localizedCaseInsensitiveContains(term) == true }
         var seen = Set<String>()
         return (local.filter { $0.localID != nil } + remote + local).filter { app.matches($0,lens:choice) && seen.insert($0.id).inserted }
     }
@@ -275,7 +275,8 @@ struct Finder: View {
         }
     }
     private func result(_ m: Movie) -> some View {
-        HStack(spacing:12) {
+        let needsSource = app.needsSource(m)
+        return HStack(spacing:12) {
             Button { app.show(m,"result"+m.id) } label: {
                 HStack(spacing:14) {
                     Artwork(movie:m).frame(width:64,height:96).continuous(12)
@@ -290,8 +291,8 @@ struct Finder: View {
                 }.contentShape(Rectangle())
             }
             Button { app.play(m) } label: {
-                Image(systemName:m.referenceOnly ? "plus":"play.fill").font(.callout).iconButton(40).iridescent()
-            }.accessibilityLabel(m.referenceOnly ? "选择播放来源":"快播").accessibilityIdentifier("quick"+m.id)
+                Image(systemName:needsSource ? "plus":"play.fill").font(.callout).iconButton(40).iridescent()
+            }.accessibilityLabel(needsSource ? "选择播放来源":"快播").accessibilityIdentifier("quick"+m.id)
         }.padding(10).aurora(m.localID == nil ? Ink.violet.opacity(0.54):Ink.cyan.opacity(0.6),20)
     }
     private func source(_ m: Movie) -> String {

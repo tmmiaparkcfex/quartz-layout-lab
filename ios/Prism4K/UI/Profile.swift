@@ -13,7 +13,7 @@ struct Profile: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment:.leading,spacing:16) {
+            VStack(alignment:.leading,spacing:12) {
                 archive
                 collection
                 HStack {
@@ -22,7 +22,18 @@ struct Profile: View {
                     Button("绑定网盘") { open(nil) }.font(.caption.bold()).foregroundStyle(Ink.cyan).padding(8)
                 }
                 passes
-                Text("播放偏好").font(Ink.section)
+                HStack {
+                    Text("播放偏好").font(Ink.section)
+                    Spacer()
+                    Button { withAnimation(Motion.stage) { app.showService = true } } label: {
+                        HStack(spacing:6) {
+                            Image(systemName:"slider.horizontal.3").foregroundStyle(Ink.cyan)
+                            Text("高级与网络服务")
+                            Image(systemName:"chevron.right").font(.caption2)
+                        }.font(.caption.bold()).padding(.horizontal,12).frame(height:32)
+                            .aurora(Ink.cyan.opacity(0.68),16).frame(minHeight:44).contentShape(Rectangle())
+                    }.accessibilityIdentifier("advanced")
+                }
                 VStack(spacing:1) {
                     preference("在线彩色弹幕","text.bubble.fill",Ink.cyan,$enabled)
                     preference("屏幕溢光","light.max",Ink.violet,$ambilight)
@@ -30,14 +41,6 @@ struct Profile: View {
                         .accessibilityHint("只清理本应用创建并核验归属的临时文件")
                     preference("深夜人声增强","moon.stars.fill",Ink.gold,$night)
                 }.padding(.horizontal,12).padding(.vertical,5).aurora(Color(rgb:0x455986).opacity(0.55),23)
-                Button { withAnimation(Motion.stage) { app.showService = true } } label: {
-                    HStack {
-                        Image(systemName:"slider.horizontal.3").foregroundStyle(Ink.cyan)
-                        Text("高级与网络服务")
-                        Spacer()
-                        Image(systemName:"chevron.right").font(.caption)
-                    }.font(Ink.card).padding(15).aurora(Ink.cyan.opacity(0.48))
-                }.accessibilityIdentifier("advanced")
             }.padding(.horizontal,18).padding(.top,14).padding(.bottom,140)
         }.scrollDismissesKeyboard(.interactively)
     }
@@ -54,7 +57,7 @@ struct Profile: View {
                 Divider().frame(height:30)
                 number("\(app.favorites.count)","我的收藏")
                 Divider().frame(height:30)
-                number(ByteCountFormatter.string(fromByteCount:app.reclaimed,countStyle:.file),"已释放缓存")
+                number(app.reclaimed == 0 ? "0 B":ByteCountFormatter.string(fromByteCount:app.reclaimed,countStyle:.file),"已释放缓存")
             }
         }.padding(16).background {
             ZStack {
@@ -131,7 +134,7 @@ struct Profile: View {
         HStack(spacing:0) {
             Image(systemName:icon).font(.callout.weight(.semibold)).foregroundStyle(.white)
                 .frame(width:30,height:30).background(tint.gradient,in:RoundedRectangle(cornerRadius:10))
-            CrystalToggle(title,isOn:value,compact:true)
+            CrystalToggle(title,isOn:value,compact:true).accessibilityIdentifier("preference-"+title)
         }
     }
 }
