@@ -504,17 +504,29 @@ private struct HomeScreen: View {
     private func heroStage(width: CGFloat) -> some View {
         let cardWidth = min(width * 0.72, 310)
         let stageHeight = min(420, max(340, width * 0.98))
+        // 显式类型，避免 SwiftUI 链式表达式拖垮类型检查器。
+        let tiltDegrees: Double = stage.degrees * 0.55
+        let foldScale: CGFloat = CGFloat(1 - 0.16 * stage.fold)
+        let foldOpacity: Double = 1 - 0.65 * stage.fold
         return ZStack(alignment:.bottom) {
             heroScroll(cardWidth:cardWidth,stageHeight:stageHeight,containerWidth:width)
-            Ellipse()
-                .fill(RadialGradient(colors:[.black.opacity(0.55),.clear],center:.center,startRadius:4,endRadius:cardWidth*0.55))
-                .frame(width:cardWidth*1.08,height:34).offset(y:-2).blur(radius:4).allowsHitTesting(false)
+            heroStageShadow(cardWidth:cardWidth)
         }
         .frame(height:stageHeight)
-        .rotation3DEffect(.degrees(stage.degrees * 0.55),axis:(x:1,y:0,z:0),anchor:.top,perspective:0.55)
-        .scaleEffect(1 - 0.16 * stage.fold,anchor:.top)
-        .opacity(1 - 0.65 * stage.fold)
+        .rotation3DEffect(.degrees(tiltDegrees),axis:(x:1,y:0,z:0),anchor:.top,perspective:0.55)
+        .scaleEffect(foldScale,anchor:.top)
+        .opacity(foldOpacity)
         .allowsHitTesting(stage.fold < 0.5)
+    }
+
+    private func heroStageShadow(cardWidth: CGFloat) -> some View {
+        let shadowRadius: CGFloat = cardWidth * 0.55
+        return Ellipse()
+            .fill(RadialGradient(colors:[.black.opacity(0.55),.clear],center:.center,startRadius:4,endRadius:shadowRadius))
+            .frame(width:cardWidth * 1.08,height:34)
+            .offset(y:-2)
+            .blur(radius:4)
+            .allowsHitTesting(false)
     }
 
     private func heroScroll(cardWidth: CGFloat,stageHeight: CGFloat,containerWidth: CGFloat) -> some View {
@@ -543,7 +555,7 @@ private struct HomeScreen: View {
 
     private func heroCell(_ movie: Movie,width: CGFloat,height: CGFloat) -> some View {
         let identifier = selection == movie.id ? "heroTouch":"hero-\(movie.id)"
-        return heroCard(movie,width:width,height:height)
+        return heroCard(movie,width,height)
             .id(movie.id)
             .visualEffect { content, proxy in
                 let frame = proxy.frame(in:.scrollView(axis:.horizontal))
@@ -568,7 +580,7 @@ private struct HomeScreen: View {
             .accessibilityAction { app.show(movie,"hero"+movie.id) }
     }
 
-    private func heroCard(_ movie: Movie,_ width: CGFloat,_ height: CGFloat) -> some View {
+    private func heroCard(_ movie: Movie, width: CGFloat, height: CGFloat) -> some View {
         ZStack(alignment:.bottomLeading) {
             Artwork(movie:movie).frame(width:width,height:height).continuous(30)
                 .overlay(RoundedRectangle(cornerRadius:30,style:.continuous).strokeBorder(Ink.rim,lineWidth:0.8))
