@@ -96,8 +96,8 @@ struct Detail: View {
                                     .padding(16).pane(18).transition(.scale(scale:0.86,anchor:.topLeading).combined(with:.opacity))
                             }
                         }
-                        Button { app.play(m) } label: {
-                            Label(app.needsSource(m) ? "选择播放来源" : progress.map { "继续播放 · "+clockText($0.time) } ?? "立即播放",systemImage:"play.fill").cta()
+                        CrystalPlayButton(title: app.needsSource(m) ? "选择播放来源" : progress.map { "继续播放 · "+clockText($0.time) } ?? "立即播放") {
+                            app.play(m)
                         }.accessibilityIdentifier("detailPlay").rise(3)
                         if let overview = m.overview?.nonEmpty {
                             VStack(alignment:.leading,spacing:8) {
@@ -137,7 +137,13 @@ struct Detail: View {
                     let similar = (m.recommendations ?? m.similar)?.filter(\.eligible) ?? []
                     Rail(shelf:Shelf(id:"similar",title:"相关推荐",items:similar),portal:portal)
                 }.padding(.bottom,80)
-            }.scrollDismissesKeyboard(.interactively).ignoresSafeArea(edges:.top).background(Color.clear)
+            }.scrollDismissesKeyboard(.interactively).ignoresSafeArea(edges:.top)
+            .background {
+                ZStack {
+                    Ink.black
+                    FluidBackdrop(colors: ArtworkCache.shared.palette(for: m))
+                }.ignoresSafeArea()
+            }
             HStack(spacing:12) {
                 Button {
                     Motion.cinemaStage.fire()

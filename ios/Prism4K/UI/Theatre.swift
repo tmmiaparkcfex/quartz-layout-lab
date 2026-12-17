@@ -345,7 +345,13 @@ private struct AllMovies: View {
             }.padding(20)
             Mosaic(rows:shelf.items,portal:portal,scope:"wall")
                 .padding(.horizontal,20)
-        }.scrollDismissesKeyboard(.interactively).background(Color.clear)
+        }.scrollDismissesKeyboard(.interactively)
+            .background {
+                ZStack {
+                    Ink.black
+                    FluidBackdrop(colors: shelf.items.first.map { ArtworkCache.shared.palette(for: $0) } ?? [])
+                }.ignoresSafeArea()
+            }
             .accessibilityIdentifier("allMovies")
     }
 }
@@ -589,19 +595,21 @@ private struct HomeScreen: View {
                     LinearGradient(colors:[.clear,Ink.black.opacity(0.82)],startPoint:.center,endPoint:.bottom)
                         .frame(height:height*0.42).continuous(30).allowsHitTesting(false)
                 }
+            // 完整片名/导演片长/剧情由下方 heroInfo 居中呈现，卡内只留画质标与评分胶囊。
             VStack(alignment:.leading,spacing:8) {
                 Specs(movie:movie)
-                if movie.logo_url != nil {
-                    TitleLogo(movie:movie)
-                } else {
-                    Text(movie.title).font(.system(size:27,weight:.heavy,design:.rounded)).lineLimit(2)
-                        .foregroundStyle(LinearGradient(colors:[.white,Color(rgb:0xE0F2FE)],startPoint:.top,endPoint:.bottom))
-                        .shadow(color:.black.opacity(0.55),radius:8)
-                }
-                if let rating = movie.rating {
-                    Text(String(format:"★ %.1f",rating)).font(.caption.bold()).foregroundStyle(Ink.gold)
-                }
             }.padding(18)
+        }
+        .overlay(alignment:.topTrailing) {
+            if let rating = movie.rating {
+                Text(String(format:"★ %.1f",rating))
+                    .font(.caption.bold()).foregroundStyle(.white)
+                    .padding(.horizontal,10).padding(.vertical,6)
+                    .background(.ultraThinMaterial,in:Capsule())
+                    .overlay(Capsule().strokeBorder(Ink.rim,lineWidth:0.5))
+                    .padding(14)
+                    .allowsHitTesting(false)
+            }
         }
         .frame(width:width,height:height)
         .shadow(color:Color(rgb:0x02040A).opacity(0.62),radius:24,y:16)
