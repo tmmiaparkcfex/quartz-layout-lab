@@ -13,12 +13,26 @@ struct TVBoxReport {
     var videos = [TVBoxVideo]()
     var required = Set<Drive>()
     var android = 0, lives = 0, skipped = 0, fetched = 0
+    var jsSites = 0
     var unreadable = 0, malformed = 0
     var failed: Int { unreadable + malformed }
     var message: String {
         let jar = android > 0 ? "跳过 \(android) 个安卓 JAR 站点（iOS 无法执行），" : ""
         let imported = videos.isEmpty ? "未发现可导入项目":"已导入 \(videos.count) 条（直播 \(videos.filter(\.live).count) 条）"
-        return "\(jar)发现 \(lives) 个直播源。\(imported)，另跳过 \(skipped) 项；子源解析 \(fetched) 个，读取失败 \(unreadable) 个，格式错误 \(malformed) 个。未探测各条链接，未验证播放。支持苹果 CMS、T4 HTTP、M3U 与 JSON。"
+        let jsNote = jsSites > 0 ? "已识别 \(jsSites) 个 JS 爬虫站点。" : ""
+        let guidance = android > 0 ? " " + JSSpiderEngine.humanJarGuidance() : ""
+        return "\(jar)发现 \(lives) 个直播源。\(imported)，另跳过 \(skipped) 项；子源解析 \(fetched) 个，读取失败 \(unreadable) 个，格式错误 \(malformed) 个。\(jsNote)未探测各条链接，未验证播放。支持苹果 CMS、T4 HTTP、JS、M3U 与 JSON。\(guidance)"
+    }
+    var compactNotice: String? {
+        if android > 0 {
+            let live = videos.filter(\.live).count
+            let prefix = live > 0 ? "已整理 \(live) 个直播频道。" : ""
+            return prefix + JSSpiderEngine.humanJarGuidance()
+        }
+        let live = videos.filter(\.live).count
+        let onDemand = videos.count - live
+        if videos.isEmpty { return nil }
+        return onDemand > 0 ? "已导入 \(onDemand) 部点播" + (live > 0 ? " · \(live) 个直播频道" : "") : "已整理 \(live) 个直播频道"
     }
 }
 
@@ -35,6 +49,7 @@ struct BuiltInTVBoxImporter {
     private struct Feed {
         var url: URL
         var live: Bool
+        var script = false
     }
     private struct Page {
         var report = TVBoxReport()
@@ -42,6 +57,29 @@ struct BuiltInTVBoxImporter {
     }
     private enum Child {
         case parsed(Page), unreadable, malformed
+    }
+    private func jsPage(_ result: JSSpiderResult, base: URL) -> Page {
+        var page = Page()
+        for row in result.videos {
+            guard page.report.videos.count < 2000, let raw = row.playURL, !raw.isEmpty,
+                  let url = SubscriptionHTTP.resolve(raw,from:base,allowScript:false) else {
+                page.report.skipped += 1; continue
+            }
+            let hint = [row.title,row.remarks ?? "",url.lastPathComponent].joined(separator:" ")
+            if require4K && hint.capture(#"(?<![0-9])(?:4k|2160p?|uhd|3840x2160)(?![0-9])"#) == nil {
+                page.report.skipped += 1; continue
+            }
+            let drive = DriveShelf.provider(url).flatMap { (try? DriveShare($0,url:url,password:""))?.drive }
+            let hls = url.pathExtension.lowercased() == "m3u8"
+            guard drive != nil || hls || VideoChoice.supports(url.lastPathComponent) else {
+                page.report.skipped += 1; continue
+            }
+            if let drive { page.report.required.insert(drive) }
+            let logo = row.poster.flatMap { $0.isEmpty ? nil : SubscriptionHTTP.resolve($0,from:base,allowScript:false) }
+            page.report.videos.append(TVBoxVideo(name:String(row.title.prefix(180)),url:url,drive:drive,
+                                                 live:false,logo:logo,playlist:hls))
+        }
+        return page
     }
     // EXTINF attribute values (including logo URLs) can contain commas.
     private static func channelTitle(_ entry: String) -> String {
@@ -59,8 +97,8 @@ struct BuiltInTVBoxImporter {
         guard bytes.count <= Self.cap, let raw = String(data:bytes,encoding:.utf8) else { throw PrismError.malformed }
         let text = raw.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{feff}")))
         var page = Page(), seen = Set<URL>()
-        func feed(_ address: String,live: Bool,cms: Bool = false) {
-            guard var url = SubscriptionHTTP.resolve(address,from:base), page.feeds.count < 64 else {
+        func feed(_ address: String,live: Bool,cms: Bool = false,script: Bool = false) {
+            guard var url = SubscriptionHTTP.resolve(address,from:base,allowScript:script), page.feeds.count < 64 else {
                 page.report.skipped += 1; return
             }
             if cms, var parts = URLComponents(url:url,resolvingAgainstBaseURL:false) {
@@ -69,7 +107,7 @@ struct BuiltInTVBoxImporter {
                 guard let endpoint = parts.url else { return }
                 url = endpoint
             }
-            page.feeds.append(Feed(url:url,live:live))
+            page.feeds.append(Feed(url:url,live:live,script:script))
         }
         func add(_ link: String,_ title: String,_ label: String,_ meta: String,_ logo: String,_ channel: Bool,
                  playlist: Bool = false) {
@@ -140,8 +178,16 @@ struct BuiltInTVBoxImporter {
                 }
             }
             let type = row.str("type")
-            if type == "3" && (kind == "sites" || row["api"] != nil) { page.report.android += 1; return }
             let api = row.str("api")
+            if type == "3" && (kind == "sites" || row["api"] != nil) {
+                if JSSpiderEngine.isJSSite(api: api) {
+                    page.report.jsSites += 1
+                    feed(api,live:false,script:true)
+                } else {
+                    page.report.android += 1
+                }
+                return
+            }
             if kind == "sites" || !api.isEmpty {
                 if api.lowercased().hasPrefix("csp_") { page.report.android += 1; return }
                 if ["0","1","4"].contains(type), !api.isEmpty {
@@ -178,6 +224,7 @@ struct BuiltInTVBoxImporter {
         return page
     }
 
+    func parseSummary(_ data: Data,base: URL? = nil) throws -> TVBoxReport { try parse(data,base:base).report }
     func extract(_ data: Data,base: URL? = nil) throws -> [TVBoxVideo] { try parse(data,base:base).report.videos }
     func load(_ input: String) async throws -> [TVBoxVideo] { try await report(input).videos }
 
@@ -210,6 +257,12 @@ struct BuiltInTVBoxImporter {
                 let pages = await withTaskGroup(of:(Int,Child).self) { group in
                     for (i,source) in batch.enumerated() {
                         group.addTask {
+                            if source.script {
+                                let engine = JSSpiderEngine(http:EngineHTTP(transport:http.transport))
+                                guard let found = try? await engine.discover(scriptURL:source.url)
+                                else { return (i,.unreadable) }
+                                return (i,.parsed(jsPage(found,base:source.url)))
+                            }
                             guard let reply = try? await client.get(source.url) else { return (i,.unreadable) }
                             guard let page = try? parse(reply.data,base:reply.response.url ?? source.url,live:source.live)
                             else { return (i,.malformed) }
@@ -231,6 +284,7 @@ struct BuiltInTVBoxImporter {
                     result.fetched += 1
                     result.required.formUnion(page.report.required)
                     result.android += page.report.android
+                    result.jsSites += page.report.jsSites
                     result.lives += page.report.lives
                     result.skipped += page.report.skipped
                     next += page.feeds

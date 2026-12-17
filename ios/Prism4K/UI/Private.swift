@@ -74,7 +74,7 @@ struct AddSource: View {
             app.initialDrive = nil
             app.binding = true
         } label: {
-            Label("个人网盘 / OpenList",systemImage:"cloud").font(.subheadline.weight(.medium))
+            Label("个人网盘扫码 / OpenList",systemImage:"cloud").font(.subheadline.weight(.medium))
                 .foregroundStyle(Ink.secondary).frame(maxWidth:.infinity,minHeight:44)
         }.accessibilityIdentifier("personalDrives")
     }
@@ -83,7 +83,7 @@ struct AddSource: View {
             TextField("订阅地址、JSON 或 M3U",text:$entry.address,axis:.vertical)
                 .accessibilityIdentifier("subscriptionInput")
                 .lineLimit(2...4).padding(12).pane(16).textInputAutocapitalization(.never).autocorrectionDisabled()
-            Text("苹果 CMS · T4 HTTP · M3U · JSON。不执行安卓 JAR。仅添加信任的订阅，HTTP 明文可能被篡改。").font(.caption).foregroundStyle(Ink.secondary)
+            Text("苹果 CMS · T4 HTTP · JS 爬虫 · M3U · JSON。安卓 JAR 不支持；导入后将自动去重合并直播频道。仅添加信任的订阅，HTTP 明文可能被篡改。").font(.caption).foregroundStyle(Ink.secondary)
             CrystalToggle("仅保留 4K 片源",isOn:$require4K).accessibilityIdentifier("filter4K")
             CrystalToggle("使用 TMDB 海报与在线字幕",isOn:$enrich)
             Button {
@@ -202,7 +202,7 @@ struct MoreSettings: View {
     }
     private var credits: some View {
         VStack(alignment:.leading,spacing:10) {
-            Text("关于 Prism · 3.4.1").font(Ink.section).foregroundStyle(.white)
+            Text("关于 Prism · 4.5.0").font(Ink.section).foregroundStyle(.white)
             // Original, unaltered blue_short from https://www.themoviedb.org/about/logos-attribution
             Image("TMDBMark").renderingMode(.original).resizable().scaledToFit().frame(width:108)
                 .accessibilityLabel("TMDB")

@@ -1,14 +1,30 @@
 import SwiftUI
 import CoreMotion
+import UIKit
 
 struct Theatre: View {
     @EnvironmentObject private var app: Cinema
     @Namespace private var portal
+    @State private var orbMovie: Movie?
+    @State private var orbPhase = 0
+    @State private var orbDismissing = false
+    @State private var lastPlayed: Movie?
+    @State private var orbTask: Task<Void,Never>?
+
+    private var holdsSplash: Bool { ProcessInfo.processInfo.arguments.contains("-PrismSplashHold") }
+    private var isUITest: Bool { ProcessInfo.processInfo.arguments.contains("-PrismUITest") }
+    private var showsSplash: Bool {
+        if app.splashDone { return false }
+        if holdsSplash { return true }
+        if isUITest { return false }
+        return true
+    }
+
     var body: some View {
+        let paletteMovie = app.backdropPaletteMovie ?? BuiltInSeedCatalog.films[0]
+        let palette = ArtworkCache.shared.palette(for:paletteMovie)
         ZStack(alignment:.top) {
-            Ink.black.ignoresSafeArea()
-            RadialGradient(colors:[Color(rgb:0x193456),.clear],center:.topLeading,startRadius:0,endRadius:500).ignoresSafeArea()
-            RadialGradient(colors:[Ink.violet.opacity(0.18),.clear],center:.bottomTrailing,startRadius:0,endRadius:380).ignoresSafeArea()
+            FluidBackdrop(colors:palette).id(app.backdropPaletteMovie?.id ?? "seed")
             ZStack {
                 ZStack(alignment:.bottom) {
                     switch app.tab {
@@ -21,16 +37,23 @@ struct Theatre: View {
                         GeometryReader { geo in
                             VStack(spacing:0) {
                                 Spacer(minLength:0)
-                                LinearGradient(colors:[.clear,Ink.black.opacity(0.94)],startPoint:.top,endPoint:.bottom)
+                                LinearGradient(colors:[.clear,Ink.black.opacity(0.92)],startPoint:.top,endPoint:.bottom)
                                     .frame(height:88)
-                                Ink.black.opacity(0.94).frame(height:geo.safeAreaInsets.bottom)
+                                Ink.black.opacity(0.92).frame(height:geo.safeAreaInsets.bottom)
                             }.frame(width:geo.size.width,height:geo.size.height+geo.safeAreaInsets.bottom)
                         }.allowsHitTesting(false).accessibilityHidden(true)
                         GravityCore()
                     }
                 }
-                if let shelf = app.expanded { AllMovies(shelf:shelf,portal:portal).transition(.move(edge:.trailing)) }
-                if let focus = app.detail { Detail(focus:focus,portal:portal).id(focus.key).transition(.opacity) }
+                if let shelf = app.expanded {
+                    AllMovies(shelf:shelf,portal:portal)
+                        .interactiveDismiss { withAnimation(Motion.stage) { app.expanded = nil } }
+                        .id("all-"+shelf.id)
+                }
+                if let focus = app.detail {
+                    Detail(focus:focus,portal:portal).id(focus.key)
+                        .interactiveDismiss { withAnimation(Motion.stage) { app.detail = nil } }
+                }
             }
             .blur(radius:app.preview == nil ? 0:18)
             .allowsHitTesting(app.preview == nil && !app.binding && !app.showSettings && !app.adding && !app.sourceGuide && app.playing == nil)
@@ -41,13 +64,104 @@ struct Theatre: View {
             if app.binding { BindCard() }
             if let selection = app.playing {
                 PlayerScreen(item:selection,store:app).id(selection.id)
-                    .transition(.scale(scale:0.88).combined(with:.opacity)).background(Ink.black.ignoresSafeArea())
+                    .transition(.scale(scale:0.92).combined(with:.opacity)).background(Ink.black.ignoresSafeArea())
+            }
+            if let movie = orbMovie {
+                PlaybackLaunchOrb(movie:movie,phase:orbPhase,dismissing:orbDismissing)
+                    .zIndex(12)
             }
             DynamicPill().zIndex(9)
+            if showsSplash {
+                LaunchSplash(hold:holdsSplash) {
+                    withAnimation(.easeOut(duration:0.18)) { app.splashDone = true }
+                }.transition(.opacity).zIndex(20)
+            }
         }.frame(maxWidth:.infinity,maxHeight:.infinity).statusBarHidden(app.playing != nil)
         .keyboardTools()
-        .onChange(of:app.playing != nil) { _,active in Orientation.movie(active) }
+        .onChange(of:app.playing?.id) { _, newValue in
+            if let selection = app.playing {
+                lastPlayed = selection.movie
+                app.backdropMovie = selection.movie
+                startOrb(selection.movie)
+            } else if let last = lastPlayed {
+                exitOrb(last)
+            }
+        }
     }
+
+    private func startOrb(_ movie: Movie) {
+        orbTask?.cancel()
+        orbMovie = movie
+        orbDismissing = false
+        orbPhase = 0
+        withAnimation(.spring(response:0.20,dampingFraction:0.72)) { orbPhase = 1 }
+        UIImpactFeedbackGenerator(style:.light).impactOccurred()
+        orbTask = Task { @MainActor in
+            try? await Task.sleep(for:.milliseconds(180))
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(response:0.18,dampingFraction:0.62)) { orbPhase = 2 }
+            UIImpactFeedbackGenerator(style:.soft).impactOccurred()
+            try? await Task.sleep(for:.milliseconds(180))
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(response:0.24,dampingFraction:0.72)) { orbPhase = 3 }
+            UIImpactFeedbackGenerator(style:.rigid).impactOccurred()
+            try? await Task.sleep(for:.milliseconds(120))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration:0.14)) { orbMovie = nil }
+        }
+    }
+
+    private func exitOrb(_ movie: Movie) {
+        orbTask?.cancel()
+        orbMovie = movie
+        orbDismissing = false
+        orbPhase = 3
+        withAnimation(.spring(response:0.30,dampingFraction:0.78)) {
+            orbDismissing = true
+            orbPhase = 1
+        }
+        orbTask = Task { @MainActor in
+            try? await Task.sleep(for:.milliseconds(320))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration:0.14)) { orbMovie = nil }
+        }
+    }
+}
+
+struct PlaybackLaunchOrb: View {
+    let movie: Movie
+    let phase: Int
+    let dismissing: Bool
+    var body: some View {
+        GeometryReader { geo in
+            let full = max(geo.size.width,geo.size.height) * 1.55
+            let width: CGFloat = phase <= 1 ? (phase == 0 ? min(geo.size.width*0.52,210) : 68) : (phase == 2 ? 76 : full)
+            let height: CGFloat = phase <= 0 ? width * 1.42 : (phase <= 2 ? width : full * 0.62)
+            ZStack {
+                Circle().fill(RadialGradient(colors:[Color(rgb:0x38BDF8).opacity(0.42),Color(rgb:0x8B5CF6).opacity(0.22),.clear],
+                                             center:.center,startRadius:8,endRadius:width*0.8))
+                    .frame(width:width*1.8,height:width*1.8).opacity(phase >= 2 ? 0.9:0.55)
+                Artwork(movie:movie).frame(width:width,height:height)
+                    .clipShape(phase <= 0 ? ErasedShape(RoundedRectangle(cornerRadius:24,style:.continuous)):ErasedShape(Circle()))
+                    .overlay {
+                        if phase >= 1 {
+                            Circle().strokeBorder(AngularGradient(colors:[Ink.cyan,Ink.violet,Ink.gold,Ink.cyan],center:.center),lineWidth:2)
+                        }
+                    }
+                    .shadow(color:Ink.cyan.opacity(0.55),radius:phase >= 3 ? 40:18)
+                    .rotationEffect(.degrees(phase >= 3 ? 90:0))
+                    .scaleEffect(phase >= 3 ? (dismissing ? 0.9:1):1)
+                    .opacity(phase >= 3 ? (dismissing ? 0.1:0.94):1)
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            .animation(.spring(response:0.24,dampingFraction:0.72),value:phase)
+        }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+private struct ErasedShape: Shape {
+    let builder: (CGRect) -> Path
+    init<S: Shape>(_ shape: S) { builder = { shape.path(in:$0) } }
+    func path(in rect: CGRect) -> Path { builder(rect) }
 }
 
 private struct SourceGuide: View {
@@ -191,6 +305,7 @@ struct Tile: View {
             .accessibilityAction { app.show(movie,key) }
     }
 }
+
 struct Rail: View {
     @EnvironmentObject var app: Cinema
     let shelf: Shelf
@@ -215,6 +330,7 @@ struct Rail: View {
         }
     }
 }
+
 private struct AllMovies: View {
     @EnvironmentObject var app: Cinema
     let shelf: Shelf
@@ -226,49 +342,27 @@ private struct AllMovies: View {
                 Spacer()
                 Button { withAnimation(Motion.stage) { app.expanded = nil } } label: { Image(systemName:"xmark").iconButton() }
             }.padding(20)
-            LazyVGrid(columns:[GridItem(.adaptive(minimum:116),spacing:12)],spacing:16) {
-                ForEach(shelf.items) { m in Tile(movie:m,portal:portal,key:"wall"+m.id) }
-            }.padding(.horizontal,20)
-        }.scrollDismissesKeyboard(.interactively).background(Ink.black.ignoresSafeArea())
+            Mosaic(rows:shelf.items,portal:portal,scope:"wall")
+                .padding(.horizontal,20)
+        }.scrollDismissesKeyboard(.interactively).background(Color.clear)
+            .accessibilityIdentifier("allMovies")
     }
 }
-private final class Tilt: ObservableObject {
-    private let motion = CMMotionManager()
-    @Published var vector = CGSize.zero
-    func start() {
-        guard motion.isDeviceMotionAvailable else { return }
-        motion.deviceMotionUpdateInterval = 1/30
-        var pitch: Double?
-        motion.startDeviceMotionUpdates(to:.main) { [weak self] sample,_ in
-            guard let a = sample?.attitude else { return }
-            if pitch == nil { pitch = a.pitch }
-            self?.vector = CGSize(width:max(-1,min(1,a.roll*2)),height:max(-1,min(1,(a.pitch-(pitch ?? 0))*2)))
-        }
-    }
-    func stop() { motion.stopDeviceMotionUpdates() }
-}
+
 private struct HomeScreen: View {
     @EnvironmentObject var app: Cinema
     let portal: Namespace.ID
     @State private var selection: String?
     @State private var spin = 0.0
     @State private var rich: Movie?
-    @State private var drift = false
     @State private var stage = HomeStage(scrollOffset:0)
-    @GestureState private var delta = CGSize.zero
-    private var heroes: [Movie] {
-        var seen = Set<String>()
-        return (app.home.hero_banners + app.wall + app.home.shelves.flatMap(\.items)).filter { seen.insert($0.id).inserted }
-    }
-    private func random() {
-        let movies = heroes
-        let pool = movies.filter { $0.id != (selection ?? movies.first?.id) }
-        let top = pool.filter { ($0.rating ?? 0) >= 7.5 }
-        guard let pick = top.randomElement() ?? pool.randomElement() else { app.notice("暂无其他影片"); return }
-        Motion.snappyPop.fire()
-        withAnimation(.easeInOut(duration:0.52)) { spin += 360 }
-        Task { try? await Task.sleep(for:.milliseconds(180)); selection = pick.id }
-    }
+    @State private var touchPaused = false
+    @State private var resumeDate = Date.distantPast
+    @State private var genreFilter = "全部"
+    private var uiTest: Bool { ProcessInfo.processInfo.arguments.contains("-PrismUITest") }
+
+    private var curated: HomeCuratorResult { app.curatedHome }
+    private var films: [Movie] { curated.heroPool }
     private func featured(_ movie: Movie) -> Movie {
         guard let rich, rich.id == movie.id else { return movie }
         var result = movie
@@ -276,63 +370,105 @@ private struct HomeScreen: View {
         result.genres = movie.genres?.isEmpty == false ? movie.genres : rich.genres
         result.poster_url = movie.poster_url ?? rich.poster_url
         result.backdrop_url = movie.backdrop_url ?? rich.backdrop_url
+        result.overview = movie.overview?.isEmpty == false ? movie.overview : rich.overview
+        result.director = movie.director ?? rich.director
+        result.runtime = movie.runtime ?? rich.runtime
         result.seasons = movie.seasons ?? rich.seasons
         return result
     }
+    private var current: Movie? {
+        if let selection, let hit = films.first(where:{ $0.id == selection }) { return featured(hit) }
+        return films.first.map(featured)
+    }
+    private var ranking: [Movie] {
+        let source = films.isEmpty ? Array(BuiltInSeedCatalog.films) : films
+        let unique = HomeCurator.unique(source)
+        return Array(unique.sorted { ($0.rating ?? 0) > ($1.rating ?? 0) }.prefix(10))
+    }
+    private var wallPool: [Movie] {
+        if app.hasRealUserSource { return app.realUserMovies }
+        return HomeCurator.unique(BuiltInSeedCatalog.films + app.fixtureMovies)
+    }
+    private var wallMovies: [Movie] { HomeCurator.filter(wallPool,genre:genreFilter) }
+
+    private func random() {
+        let pool = films.filter { $0.id != current?.id }
+        let top = pool.filter { ($0.rating ?? 0) >= 7.5 }
+        guard let pick = top.randomElement() ?? pool.randomElement() else { app.notice("暂无其他影片"); return }
+        Motion.snappyPop.fire()
+        withAnimation(.easeInOut(duration:0.4)) { spin += 360 }
+        Task { try? await Task.sleep(for:.milliseconds(120)); withAnimation(.easeInOut(duration:0.5)) { selection = pick.id } }
+    }
+
     var body: some View {
         GeometryReader { geo in
-            let films = heroes
-            let page = films.firstIndex { $0.id == selection } ?? 0
-            let current = films.indices.contains(page) ? featured(films[page]) : nil
             let width = geo.size.width
-            let height = min(400,max(375,width*1.02))
-            ZStack(alignment:.top) {
-                if let current {
-                    Artwork(movie:current,wide:true).id(current.id)
-                        .scaleEffect(drift ? 1.4:1.18).offset(x:drift ? 16:-16)
-                        .saturation(1.6).blur(radius:62).opacity(0.55).ignoresSafeArea()
-                        .animation(.easeInOut(duration:0.7),value:current.id).allowsHitTesting(false)
-                    LinearGradient(colors:[.clear,Ink.black.opacity(0.18),Ink.black],startPoint:.top,endPoint:.bottom)
-                        .ignoresSafeArea().allowsHitTesting(false)
-                    // Physically outside ScrollView. The three cards share one
-                    // projection; no compensating offset or pinned scroll cell.
-                    Hero(films:films,movie:current,page:page,spin:spin,width:width,height:height,delta:delta)
-                        .rotation3DEffect(.degrees(stage.degrees),axis:(x:1,y:0,z:0),anchor:.top,perspective:0.55)
-                        .scaleEffect(stage.scale,anchor:.top)
-                        .blur(radius:stage.blur).opacity(stage.opacity)
-                        .padding(.top,56).allowsHitTesting(false).accessibilityHidden(true)
-                }
-                ScrollViewReader { reader in
-                    VStack(spacing:0) {
-                        header(current,reader,width)
-                        ScrollView {
-                            VStack(spacing:0) {
-                                GeometryReader { probe in
-                                    let y = probe.frame(in:.named("feed")).minY
-                                    Color.clear.onChange(of:y) { _,value in stage = HomeStage(scrollOffset:-value) }
-                                }.frame(height:1).id("stageTop")
-                                if let current {
-                                    interaction(current,films,page,width).frame(height:height-1)
-                                    actions(current).padding(.top,14)
-                                        .opacity(max(0,1-stage.fold*2)).allowsHitTesting(stage.fold < 0.45)
-                                        .accessibilityHidden(stage.fold >= 0.45)
-                                } else { empty.frame(height:390) }
-                                rails.padding(.top,24)
+            ScrollViewReader { reader in
+                VStack(spacing:0) {
+                    header(reader,width)
+                    ScrollView {
+                        VStack(spacing:0) {
+                            GeometryReader { probe in
+                                let y = probe.frame(in:.named("feed")).minY
+                                Color.clear.onChange(of:y) { _, value in stage = HomeStage(scrollOffset:-value) }
+                            }.frame(height:1).id("stageTop")
+                            if films.isEmpty {
+                                liveOnlyEmpty
+                            } else {
+                                heroStage(width:width).padding(.top,4)
+                                if let movie = current {
+                                    heroInfo(movie).padding(.top,10)
+                                    actions(movie).padding(.top,12)
+                                }
                             }
-                        }.scrollDismissesKeyboard(.interactively).coordinateSpace(name:"feed").scrollIndicators(.hidden)
-                            .refreshable { await app.refresh() }
-                    }
+                            modules.padding(.top,30)
+                        }
+                    }.scrollDismissesKeyboard(.interactively).coordinateSpace(name:"feed").scrollIndicators(.hidden)
+                        .refreshable { await app.refresh() }
                 }
-            }.task(id:current?.id) {
-                rich = nil
-                guard let current, !current.referenceOnly, current.localID == nil, current.logo_url == nil else { return }
-                let result = try? await app.scraper.detail(current)
-                if !Task.isCancelled { rich = result }
-            }.onAppear { withAnimation(.easeInOut(duration:8).repeatForever()) { drift = true } }
+            }
+        }
+        .task(id:current?.id) {
+            rich = nil
+            guard let current, !current.referenceOnly, current.localID == nil, current.logo_url == nil else { return }
+            let result = try? await app.scraper.detail(current)
+            if !Task.isCancelled { rich = result }
+        }
+        .task(id:films.map(\.id).joined(separator:"|")) {
+            if selection == nil || !films.contains(where:{ $0.id == selection }) {
+                selection = films.first?.id
+            }
+            guard !uiTest, films.count > 1 else { return }
+            var last = Date()
+            while !Task.isCancelled {
+                try? await Task.sleep(for:.milliseconds(250))
+                if app.tab == 0, app.playing == nil, app.detail == nil, !touchPaused,
+                   Date() >= resumeDate, Date().timeIntervalSince(last) >= 4.5 {
+                    last = Date()
+                    advance()
+                } else if touchPaused || Date() < resumeDate {
+                    last = Date()
+                }
+            }
+        }
+        .onChange(of:selection) { _, _ in
+            resumeDate = Date().addingTimeInterval(4)
+            if let movie = current { app.backdropMovie = movie }
+        }
+        .onAppear {
+            if selection == nil { selection = films.first?.id }
+            if let movie = current { app.backdropMovie = movie }
         }
     }
 
-    private func header(_ current: Movie?,_ reader: ScrollViewProxy,_ width: CGFloat) -> some View {
+    private func advance() {
+        guard films.count > 1 else { return }
+        let idx = films.firstIndex { $0.id == selection } ?? 0
+        let next = films[(idx+1) % films.count].id
+        withAnimation(.easeInOut(duration:0.55)) { selection = next }
+    }
+
+    private func header(_ reader: ScrollViewProxy,_ width: CGFloat) -> some View {
         ZStack {
             HStack {
                 Text("Prism").font(.system(size:23,weight:.heavy,design:.rounded)).tracking(1.2)
@@ -363,116 +499,226 @@ private struct HomeScreen: View {
         }.frame(height:56).animation(.spring(response:0.42,dampingFraction:0.78),value:stage.miniature)
     }
 
-    // The scroll view owns the entire vertical pan, including the transparent
-    // stage opening. Only horizontal movement feeds the hero's touch parallax.
-    private func interaction(_ movie: Movie,_ films: [Movie],_ page: Int,_ width: CGFloat) -> some View {
-        func step(_ direction: Int) {
-            guard films.count > 1 else { return }
-            withAnimation(Motion.stage) { selection = films[(page+films.count+direction)%films.count].id }
-        }
-        return Color.clear.contentShape(Rectangle())
-            .onTapGesture { p in
-                if abs(p.x-width/2) > width*Tokens.heroRatio/2 { step(p.x < width/2 ? -1:1) }
-                else { app.show(movie,"hero"+movie.id) }
+    // MARK: 120Hz native CoverFlow stage
+
+    private func heroStage(width: CGFloat) -> some View {
+        let cardWidth = min(width * 0.72, 310)
+        let stageHeight = min(420, max(340, width * 0.98))
+        return ZStack(alignment:.bottom) {
+            ScrollView(.horizontal) {
+                LazyHStack(spacing:14) {
+                    ForEach(films) { movie in
+                        heroCard(movie,width:cardWidth,height:stageHeight-28)
+                            .id(movie.id)
+                            .visualEffect { content, proxy in
+                                let frame = proxy.frame(in:.scrollView(axis:.horizontal))
+                                let container = proxy.bounds(of:.scrollView(axis:.horizontal))?.width ?? frame.width * 3
+                                let norm = max(-1,min(1,(frame.midX - container/2) / max(container/2,1) * 1.55))
+                                return content
+                                    .rotation3DEffect(.degrees(Double(norm) * 32),axis:(x:0,y:1,z:0),perspective:0.55)
+                                    .scaleEffect(1 - abs(norm) * 0.17)
+                                    .opacity(Double(1 - abs(norm) * 0.35))
+                                    .brightness(Double(-0.14 * abs(norm)))
+                            }
+                            .accessibilityElement(children:.ignore)
+                            .accessibilityLabel(movie.title)
+                            .accessibilityIdentifier(selection == movie.id ? "heroTouch":"hero-\(movie.id)")
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction { app.show(movie,"hero"+movie.id) }
+                    }
+                }
+                .scrollTargetLayout()
+                .padding(.horizontal,(width-cardWidth)/2)
+                .padding(.bottom,26)
             }
-            .onLongPressGesture(minimumDuration:0.32) { app.show(movie,"hero"+movie.id,hold:true) }
-            .simultaneousGesture(DragGesture(minimumDistance:16,coordinateSpace:.global).updating($delta) { v,s,_ in
-                if abs(v.translation.width) > abs(v.translation.height) { s = v.translation }
-            }.onEnded { v in
-                let d = v.translation
-                if abs(d.width) > 40 && abs(d.width) > abs(d.height) { step(d.width < 0 ? 1:-1) }
+            .scrollTargetBehavior(.viewAligned)
+            .scrollPosition(id:$selection)
+            .scrollIndicators(.hidden)
+            .frame(height:stageHeight)
+            .simultaneousGesture(DragGesture(minimumDistance:0).onChanged { _ in
+                touchPaused = true
+                resumeDate = Date().addingTimeInterval(4)
+            }.onEnded { _ in
+                touchPaused = false
+                resumeDate = Date().addingTimeInterval(4)
             })
-            .allowsHitTesting(!stage.miniature).accessibilityHidden(stage.miniature)
-            .accessibilityElement().accessibilityLabel(movie.title).accessibilityIdentifier("heroTouch")
-            .accessibilityAddTraits(.isButton).accessibilityAction { app.show(movie,"hero"+movie.id) }
+            Ellipse()
+                .fill(RadialGradient(colors:[.black.opacity(0.55),.clear],center:.center,startRadius:4,endRadius:cardWidth*0.55))
+                .frame(width:cardWidth*1.08,height:34).offset(y:-2).blur(radius:4).allowsHitTesting(false)
+        }
+        .frame(height:stageHeight)
+        .rotation3DEffect(.degrees(stage.degrees * 0.55),axis:(x:1,y:0,z:0),anchor:.top,perspective:0.55)
+        .scaleEffect(1 - 0.16 * stage.fold,anchor:.top)
+        .opacity(1 - 0.65 * stage.fold)
+        .allowsHitTesting(stage.fold < 0.5)
     }
-    private func actions(_ movie: Movie) -> some View {
-        HStack(spacing:10) {
-            Button { app.play(movie) } label: { Label(playText(movie),systemImage:"play.fill").cta() }
-                .accessibilityIdentifier("play")
-            Button { app.show(movie,"hero"+movie.id) } label: { Image(systemName:"info").iconButton(48) }
-                .accessibilityIdentifier("details").accessibilityLabel("详情")
-        }.padding(.horizontal,24)
+
+    private func heroCard(_ movie: Movie,_ width: CGFloat,_ height: CGFloat) -> some View {
+        ZStack(alignment:.bottomLeading) {
+            Artwork(movie:movie).frame(width:width,height:height).continuous(30)
+                .overlay(RoundedRectangle(cornerRadius:30,style:.continuous).strokeBorder(Ink.rim,lineWidth:0.8))
+                .overlay(alignment:.bottom) {
+                    LinearGradient(colors:[.clear,Ink.black.opacity(0.82)],startPoint:.center,endPoint:.bottom)
+                        .frame(height:height*0.42).continuous(30).allowsHitTesting(false)
+                }
+            VStack(alignment:.leading,spacing:8) {
+                Specs(movie:movie)
+                if movie.logo_url != nil {
+                    TitleLogo(movie:movie)
+                } else {
+                    Text(movie.title).font(.system(size:27,weight:.heavy,design:.rounded)).lineLimit(2)
+                        .foregroundStyle(LinearGradient(colors:[.white,Color(rgb:0xE0F2FE)],startPoint:.top,endPoint:.bottom))
+                        .shadow(color:.black.opacity(0.55),radius:8)
+                }
+                if let rating = movie.rating {
+                    Text(String(format:"★ %.1f",rating)).font(.caption.bold()).foregroundStyle(Ink.gold)
+                }
+            }.padding(18)
+        }
+        .frame(width:width,height:height)
+        .shadow(color:Color(rgb:0x02040A).opacity(0.62),radius:24,y:16)
+        .contentShape(RoundedRectangle(cornerRadius:30,style:.continuous))
+        .onTapGesture { app.show(movie,"hero"+movie.id) }
+        .onLongPressGesture(minimumDuration:0.32) { app.show(movie,"hero"+movie.id,hold:true) }
     }
-    private var rails: some View {
-        VStack(spacing:24) {
-            ContinueRail(portal:portal)
-            if !app.wall.isEmpty { Rail(shelf:Shelf(id:"personal",title:"我的片库",items:app.wall),portal:portal) }
-            ForEach(app.home.shelves) { shelf in Rail(shelf:shelf,portal:portal) }
-        }.padding(.bottom,144).frame(maxWidth:.infinity)
-            .background {
-                VStack(spacing:0) {
-                    LinearGradient(colors:[.clear,Ink.black.opacity(0.53),Ink.black.opacity(0.95)],startPoint:.top,endPoint:.bottom)
-                        .frame(height:110)
-                    Ink.black.opacity(0.95)
-                }.padding(.top,-110).opacity(stage.fold).allowsHitTesting(false)
+
+    @ViewBuilder private func titleBlock(_ movie: Movie) -> some View {
+        if movie.logo_url != nil {
+            TitleLogo(movie:movie).frame(maxWidth:280,maxHeight:58)
+        } else {
+            Text(movie.title).font(.system(size:32,weight:.heavy,design:.rounded))
+                .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.7)
+                .foregroundStyle(LinearGradient(colors:[.white,Color(rgb:0xBAE6FD),Color(rgb:0xDDD6FE)],startPoint:.leading,endPoint:.trailing))
+                .shadow(color:Color(rgb:0x38BDF8).opacity(0.22),radius:10)
+        }
+    }
+
+    private func heroInfo(_ movie: Movie) -> some View {
+        VStack(spacing:8) {
+            titleBlock(movie)
+            let meta = [
+                movie.year.map(String.init),
+                movie.genres?.prefix(2).joined(separator:" / "),
+                movie.runtime.map { "\($0) 分钟" },
+                movie.director
+            ].compactMap { $0?.nonEmpty }.joined(separator:" · ")
+            if !meta.isEmpty {
+                Text(meta).font(.system(size:12,weight:.semibold)).foregroundStyle(.white.opacity(0.70))
+                    .lineLimit(1).minimumScaleFactor(0.72).padding(.horizontal,24)
             }
+            if let overview = movie.overview?.nonEmpty {
+                Text(overview).font(.system(size:14,weight:.medium)).lineSpacing(3)
+                    .multilineTextAlignment(.center).lineLimit(2)
+                    .foregroundStyle(.white.opacity(0.76)).padding(.horizontal,26)
+                    .fixedSize(horizontal:false,vertical:true)
+            }
+        }.id(movie.id).transition(.opacity)
+        .animation(.easeInOut(duration:0.35),value:movie.id)
     }
+
+    private func actions(_ movie: Movie) -> some View {
+        HStack(spacing:12) {
+            CrystalPlayButton(title:playText(movie),action:{ app.play(movie) })
+                .accessibilityIdentifier("play")
+            Button { app.favorite(movie) } label: {
+                Image(systemName:app.favorites.contains(movie.id) ? "star.fill":"star")
+                    .font(.system(size:19,weight:.semibold))
+                    .foregroundStyle(app.favorites.contains(movie.id) ? Ink.gold:Ink.primary)
+                    .frame(width:52,height:52).bubble().iridescent(26)
+                    .shadow(color:Ink.gold.opacity(app.favorites.contains(movie.id) ? 0.42:0.12),radius:12)
+            }.accessibilityLabel("收藏").accessibilityIdentifier("heroFavorite")
+        }.opacity(max(0,1-stage.fold*2)).allowsHitTesting(stage.fold < 0.45)
+    }
+
+    @ViewBuilder private var modules: some View {
+        VStack(spacing:30) {
+            if curated.onlyLive && films.isEmpty {
+                EmptyView()
+            } else {
+                ContinueRail(portal:portal)
+                TodayBento(films:films)
+                RankingRail(movies:ranking,portal:portal)
+                if !app.hasRealUserSource && !app.liveChannels.isEmpty {
+                    LiveTVBand(channels:app.liveChannels)
+                } else if !curated.live.isEmpty {
+                    LiveTVBand(channels:curated.live)
+                }
+                AllLibraryWall(movies:wallMovies,all:wallPool,genre:$genreFilter,portal:portal)
+            }
+        }
+        .padding(.bottom,150).frame(maxWidth:.infinity)
+        .background {
+            VStack(spacing:0) {
+                LinearGradient(colors:[.clear,Ink.black.opacity(0.45),Ink.black.opacity(0.92)],startPoint:.top,endPoint:.bottom)
+                    .frame(height:110)
+                Ink.black.opacity(0.92)
+            }.padding(.top,-110).opacity(stage.fold).allowsHitTesting(false)
+        }
+    }
+
+    private var liveOnlyEmpty: some View {
+        VStack(spacing:18) {
+            if app.liveChannels.isEmpty {
+                Image(systemName:"triangle").font(.system(size:76,weight:.ultraLight)).foregroundStyle(Ink.prism)
+                Text("从你的片库开始").font(Ink.section)
+                Button("添加来源") { app.adding = true }.padding().bubble().accessibilityIdentifier("homeAddSource")
+                if app.loading { ProgressView() }
+            } else {
+                Text("实时电视直播").font(Ink.section).padding(.top,18)
+                Text("仅检测到直播源 · 添加点播源后即可解锁 4K 海报墙").font(.caption).foregroundStyle(Ink.secondary)
+                LiveTVHall(channels:app.liveChannels)
+                Button { app.adding = true } label: { Label("添加点播源",systemImage:"plus").padding(12).bubble() }
+                    .accessibilityIdentifier("homeAddSource")
+            }
+        }.padding(.horizontal,18).padding(.top,20)
+    }
+
     func playText(_ movie: Movie) -> String {
         if app.needsSource(movie) { return "选择播放来源" }
-        guard let item = app.resume(movie),let record = app.history[item.id] else { return "播放" }
-        return "继续播放 · "+clockText(record.time)
-    }
-    private var empty: some View {
-        VStack(spacing:18) {
-            Image(systemName:"triangle").font(.system(size:84,weight:.ultraLight)).foregroundStyle(Ink.prism)
-            if app.loading { ProgressView() }
-            else {
-                Text("从你的片库开始").font(Ink.section)
-                Button("添加来源") { app.adding = true }.padding().bubble()
-                Button("重新载入") { Task { await app.refresh() } }.font(Ink.card).foregroundStyle(Ink.cyan)
-            }
-        }
+        guard let item = app.resume(movie),let record = app.history[item.id] else { return "立即播放" }
+        return "继续 · "+clockText(record.time)
     }
 }
 
-private struct Hero: View {
-    @EnvironmentObject var app: Cinema
-    @Environment(\.accessibilityReduceMotion) private var reduce
-    let films: [Movie]
-    let movie: Movie
-    let page: Int
-    let spin: Double
-    let width: CGFloat
-    let height: CGFloat
-    let delta: CGSize
-    @StateObject private var tilt = Tilt()
-    private var x: CGFloat { min(1,max(-1,tilt.vector.width + delta.width/125)) }
-    private var y: CGFloat { min(1,max(-1,tilt.vector.height + delta.height/180)) }
-    var body: some View {
-        ZStack {
-            if films.count > 1 {
-                ForEach([-1,1],id:\.self) { d in
-                    let neighbor = films[(page+films.count+d)%films.count]
-                    Artwork(movie:neighbor).frame(width:width*0.48,height:height*0.80)
-                        .continuous(26).rotation3DEffect(.degrees(Double(d)*(-26)),axis:(x:0,y:1,z:0))
-                        .blur(radius:1.35).opacity(0.58).offset(x:CGFloat(d)*width*0.64+delta.width*0.12)
-                }
-            }
-            card.rotation3DEffect(.degrees(Double(x)*10+spin),axis:(x:0,y:1,z:0),perspective:0.52)
-                .rotation3DEffect(.degrees(Double(y)*(-7)),axis:(x:1,y:0,z:0),perspective:0.5)
-                .offset(x:delta.width*0.25)
-        }.frame(width:width,height:height)
-            .onAppear { if !reduce { tilt.start() } }.onDisappear { tilt.stop() }
-    }
-    private var card: some View {
-        ZStack(alignment:.bottomLeading) {
-            Artwork(movie:movie,wide:true).scaleEffect(1.12).offset(x:-x*14,y:-y*12)
-            Artwork(movie:movie,alignTop:true).scaleEffect(1.06,anchor:.top).offset(x:x*8,y:y*5-5)
-                .mask(LinearGradient(colors:[.white,.white,.white.opacity(0.75)],startPoint:.top,endPoint:.bottom))
-            LinearGradient(colors:[.clear,Ink.black.opacity(0.8)],startPoint:.center,endPoint:.bottom)
-            VStack(alignment:.leading,spacing:8) {
-                Specs(movie:movie)
-                TitleLogo(movie:movie)
-                if !movie.subtitle.isEmpty { Text(movie.subtitle).lineLimit(1).font(.caption.bold()).foregroundStyle(.white.opacity(0.82)) }
-            }.padding(20).offset(x:x*14,y:y*10)
-            LinearGradient(colors:[.clear,.white.opacity(0.23),.clear],startPoint:.topLeading,endPoint:.bottomTrailing)
-                .frame(width:width*0.38).skewForLight().offset(x:width*0.12+x*120,y:y*55).blendMode(.overlay)
-        }.frame(width:width*Tokens.heroRatio,height:height).continuous(34).shadow(color:.black.opacity(0.42),radius:20,y:14)
+struct CrystalPlayButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94:1)
+            .brightness(configuration.isPressed ? 0.08:0)
+            .animation(.spring(response:0.28,dampingFraction:0.72),value:configuration.isPressed)
     }
 }
-private extension View {
-    func skewForLight() -> some View { rotationEffect(.degrees(22)).scaleEffect(y:1.5) }
+
+struct CrystalPlayButton: View {
+    let title: String
+    let action: () -> Void
+    @State private var flow = false
+    var body: some View {
+        Button {
+            Motion.snappyPop.fire()
+            action()
+        } label: {
+            HStack(spacing:9) {
+                Image(systemName:"play.fill").font(.system(size:14,weight:.bold))
+                Text(title).font(.system(size:15,weight:.bold)).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(.white).padding(.horizontal,22).frame(height:52)
+            .background {
+                ZStack {
+                    Capsule().fill(.ultraThinMaterial)
+                    Capsule().fill(LinearGradient(colors:[Ink.cyan.opacity(0.30),Ink.violet.opacity(0.32),Ink.gold.opacity(0.26)],
+                                                  startPoint:flow ? .topLeading:.bottomLeading,endPoint:flow ? .bottomTrailing:.topTrailing))
+                }
+            }
+            .overlay {
+                Capsule().strokeBorder(AngularGradient(colors:[Ink.cyan,Ink.violet,Ink.gold,Ink.cyan],center:.center,angle:.degrees(flow ? 360:0)),
+                                        lineWidth:1.4).opacity(0.9)
+            }
+            .shadow(color:Ink.cyan.opacity(0.30),radius:14,y:6)
+            .clipShape(Capsule())
+        }.buttonStyle(CrystalPlayButtonStyle())
+        .onAppear { withAnimation(.linear(duration:4).repeatForever(autoreverses:false)) { flow = true } }
+    }
 }
 
 struct LineProgress: View {
@@ -484,6 +730,7 @@ struct LineProgress: View {
         }.frame(height:3)
     }
 }
+
 private struct ContinueRail: View {
     @EnvironmentObject var app: Cinema
     let portal: Namespace.ID
@@ -497,12 +744,16 @@ private struct ContinueRail: View {
         let remaining = (latest?.total ?? 0) - (latest?.time ?? 0)
         let minutes = Int(max(0, remaining) / 60)
         return Button { app.play(movie) } label: {
-            Artwork(movie:movie,wide:true).frame(width:220,height:124)
+            Artwork(movie:movie,wide:true).frame(width:236,height:133)
                 .overlay(alignment:.bottom) {
                     VStack(spacing:8) {
-                        Text("\(movie.title) · 剩余 \(minutes) 分钟").font(Ink.card).lineLimit(1)
+                        HStack {
+                            Text(movie.title).font(Ink.card).lineLimit(1)
+                            Spacer()
+                            Text("剩余 \(minutes) 分钟").font(.caption2).foregroundStyle(.white.opacity(0.75))
+                        }
                         LineProgress(fraction:latest?.fraction ?? 0)
-                    }.padding(10).background(LinearGradient(colors:[.clear,Ink.black.opacity(0.8)],startPoint:.top,endPoint:.bottom))
+                    }.padding(10).background(LinearGradient(colors:[.clear,Ink.black.opacity(0.86)],startPoint:.top,endPoint:.bottom))
                 }.continuous(18)
         }
     }
@@ -519,6 +770,141 @@ private struct ContinueRail: View {
                         ForEach(items) { movie in card(for:movie) }
                     }.padding(.horizontal,20)
                 }.scrollDismissesKeyboard(.interactively).scrollIndicators(.hidden)
+            }
+            .padding(.bottom,4)
+        }
+    }
+}
+
+private struct TodayBento: View {
+    @EnvironmentObject var app: Cinema
+    let films: [Movie]
+    var body: some View {
+        let unique = HomeCurator.unique(films)
+        if unique.count >= 3 {
+            let left = unique[0]
+            let right = [unique[1], unique[2]]
+            VStack(alignment:.leading,spacing:12) {
+                Text("今日焦距").font(Ink.section).padding(.horizontal,20)
+                HStack(spacing:10) {
+                    Button { app.show(left,"bento"+left.id) } label: {
+                        Artwork(movie:left).frame(width:146,height:248)
+                            .overlay(alignment:.bottom) {
+                                LinearGradient(colors:[.clear,Ink.black.opacity(0.86)],startPoint:.center,endPoint:.bottom)
+                                    .overlay(alignment:.bottomLeading) {
+                                        VStack(alignment:.leading,spacing:3) {
+                                            Text(left.title).font(Ink.card).lineLimit(1)
+                                            if let year = left.year { Text(String(year)).font(.caption2).foregroundStyle(.secondary) }
+                                        }.padding(10)
+                                    }
+                            }.continuous(22).shadow(color:.black.opacity(0.45),radius:12,y:8)
+                    }.accessibilityIdentifier("bentoMain")
+                    VStack(spacing:10) {
+                        ForEach(Array(right.enumerated()),id:\.element.id) { index, movie in
+                            Button { app.show(movie,"bento"+movie.id) } label: {
+                                Artwork(movie:movie,wide:true).frame(height:119)
+                                    .overlay(alignment:.bottomLeading) {
+                                        Text(movie.title).font(Ink.card).lineLimit(1).padding(9)
+                                            .frame(maxWidth:.infinity,alignment:.leading)
+                                            .background(LinearGradient(colors:[.clear,Ink.black.opacity(0.82)],startPoint:.top,endPoint:.bottom))
+                                    }.continuous(18)
+                            }.accessibilityIdentifier("bento\(index)")
+                        }
+                    }
+                }.padding(.horizontal,20)
+            }
+        }
+    }
+}
+
+private struct OutlinedNumber: View {
+    let number: Int
+    var body: some View {
+        ZStack {
+            ForEach(Array([(-2,0),(2,0),(0,-2),(0,2),(-1.4,-1.4),(1.4,-1.4),(-1.4,1.4),(1.4,1.4)].enumerated()),id:\.offset) { _, p in
+                Text("\(number)").font(.system(size:72,weight:.black,design:.rounded))
+                    .foregroundStyle(.white.opacity(0.92)).offset(x:p.0,y:p.1)
+            }
+            Text("\(number)").font(.system(size:72,weight:.black,design:.rounded))
+                .foregroundStyle(LinearGradient(colors:[Color(rgb:0x1B2436),Color(rgb:0x070A12)],startPoint:.top,endPoint:.bottom))
+        }
+    }
+}
+
+private struct RankingRail: View {
+    @EnvironmentObject var app: Cinema
+    let movies: [Movie]
+    let portal: Namespace.ID
+    var body: some View {
+        if !movies.isEmpty {
+            VStack(alignment:.leading,spacing:12) {
+                Text("片库高分榜").font(Ink.section).padding(.horizontal,20)
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing:14) {
+                        ForEach(Array(movies.enumerated()),id:\.element.id) { index, movie in
+                            Button { app.show(movie,"rank\(movie.id)") } label: {
+                                Artwork(movie:movie).frame(width:136,height:196)
+                                    .continuous(20)
+                                    .overlay(alignment:.bottomLeading) {
+                                        OutlinedNumber(number:index+1).offset(x:-4,y:22)
+                                    }
+                                    .padding(.bottom,16)
+                            }.accessibilityIdentifier("rank\(index)")
+                        }
+                    }.padding(.horizontal,20)
+                }.scrollIndicators(.hidden)
+            }
+            .padding(.bottom,12)
+        }
+    }
+}
+
+private struct AllLibraryWall: View {
+    @EnvironmentObject var app: Cinema
+    let movies: [Movie]
+    let all: [Movie]
+    @Binding var genre: String
+    let portal: Namespace.ID
+    private let genres = ["全部","电影","剧集","动画","纪录片"]
+    var body: some View {
+        VStack(alignment:.leading,spacing:14) {
+            Text("全部片库").font(Ink.section).padding(.horizontal,20)
+            ScrollView(.horizontal) {
+                HStack(spacing:8) {
+                    ForEach(genres,id:\.self) { name in
+                        Button {
+                            Motion.magneticTick.fire()
+                            withAnimation(Motion.pop) { genre = name }
+                        } label: {
+                            Text(name).font(.caption.bold()).padding(.horizontal,13).frame(height:32)
+                                .foregroundStyle(genre == name ? Ink.black:Ink.primary)
+                                .background {
+                                    if genre == name { Capsule().fill(LinearGradient(colors:[.white,Ink.cyan],startPoint:.leading,endPoint:.trailing)) }
+                                    else { Capsule().fill(.white.opacity(0.08)).overlay(Capsule().strokeBorder(Ink.rim,lineWidth:0.5)) }
+                                }
+                        }.accessibilityIdentifier("homeGenre-"+name)
+                    }
+                }.padding(.horizontal,20)
+            }.scrollIndicators(.hidden)
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:8),count:3),spacing:14) {
+                ForEach(movies) { movie in
+                    Button { app.show(movie,"wall"+movie.id) } label: {
+                        VStack(alignment:.leading,spacing:6) {
+                            Color.clear.aspectRatio(2/3,contentMode:.fit)
+                                .overlay { Artwork(movie:movie) }
+                                .continuous(14)
+                                .overlay(RoundedRectangle(cornerRadius:14,style:.continuous).strokeBorder(Ink.rim,lineWidth:0.5))
+                                .overlay(alignment:.topTrailing) {
+                                    if let rating = movie.rating { Tag(String(format:"★ %.1f",rating),Ink.gold).padding(5) }
+                                    else if movie.localID != nil { Tag("私库",Ink.green).padding(5) }
+                                }
+                            Text(movie.title).font(.system(size:12,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                    }.accessibilityIdentifier("homeWall-"+movie.id)
+                }
+            }.padding(.horizontal,14)
+            if movies.isEmpty && !all.isEmpty {
+                Text("该题材暂无影片").font(.caption).foregroundStyle(Ink.secondary).padding(.horizontal,20)
             }
         }
     }

@@ -240,7 +240,7 @@ struct FilmSurface: UIViewRepresentable {
         session = Task { [weak self] in await self?.run(layer) }
     }
     private func run(_ layer: ScreenLayer) async {
-        guard let local = store.library[item.movie.id] else { fault = "片库中未找到该影片"; return }
+        guard let local = store.libraryEntry(for:item.movie.id) else { fault = "片库中未找到该影片"; return }
         var position = store.history[item.id]?.time ?? 0
         var branches = [local.input] + local.backups
         var switching = false

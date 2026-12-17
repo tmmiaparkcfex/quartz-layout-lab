@@ -20,6 +20,10 @@ extension Dictionary where Key == String, Value == Any {
 }
 
 extension String {
+    var nonEmpty: String? {
+        let trimmed = trimmingCharacters(in:.whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
     func capture(_ pattern: String, _ index: Int = 0) -> String? {
         guard let regex = try? NSRegularExpression(pattern:pattern,options:.caseInsensitive),
               let match = regex.firstMatch(in:self,range:NSRange(startIndex...,in:self)),

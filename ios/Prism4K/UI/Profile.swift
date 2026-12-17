@@ -112,9 +112,10 @@ struct Profile: View {
     }
     private var passes: some View {
         let shelf = app.driveShelf
+        let visible = shelf.ordered.filter { Drive.primaryChinese.contains($0) || shelf.required.contains($0) || app.drives.contains($0) }
         return ScrollView(.horizontal) {
             HStack(spacing:10) {
-                ForEach(Array(shelf.ordered.enumerated()),id:\.element) { index, drive in
+                ForEach(Array(visible.enumerated()),id:\.element) { index, drive in
                     let needed = shelf.required.contains(drive)
                     Button { open(drive) } label: {
                         PassFace(drive:drive,active:app.drives.contains(drive),needed:needed)

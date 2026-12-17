@@ -31,6 +31,9 @@ final class Screenshots: XCTestCase {
         func find(_ id: String) -> XCUIElement {
             app.descendants(matching:.any).matching(identifier:id).firstMatch
         }
+        if find("launchSplash").waitForExistence(timeout:1.5) {
+            _ = find("launchSplash").waitForNonExistence(timeout:5)
+        }
         func press(_ id: String) {
             let item = find(id)
             XCTAssertTrue(item.waitForExistence(timeout:8),id)
@@ -159,8 +162,11 @@ final class Screenshots: XCTestCase {
         let hero = app.descendants(matching:.any).matching(identifier:"heroTouch").firstMatch
         XCTAssertTrue(hero.waitForExistence(timeout:15))
         Thread.sleep(forTimeInterval:0.75)
-        hero.swipeRight()
-        Thread.sleep(forTimeInterval:0.75)
+        for _ in 0..<6 {
+            if hero.label == "Sintel · 本地演示" { break }
+            hero.swipeLeft()
+            Thread.sleep(forTimeInterval:0.75)
+        }
         XCTAssertEqual(hero.label,"Sintel · 本地演示")
         let origin = hero.coordinate(withNormalizedOffset:CGVector(dx:0.52,dy:0.76))
         origin.press(forDuration:0.07,thenDragTo:origin.withOffset(CGVector(dx:0,dy:-190)),
@@ -172,6 +178,25 @@ final class Screenshots: XCTestCase {
         XCTAssertTrue(app.descendants(matching:.any).matching(identifier:"controlHub").firstMatch.waitForExistence(timeout:15))
         Thread.sleep(forTimeInterval:1)
         XCTAssertTrue(app.frame.width > app.frame.height)
+    }
+
+    @MainActor func testLaunchSplashScreenshot() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-PrismUITest","-PrismSplashHold","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        defer { app.terminate() }
+        let splash = app.descendants(matching:.any).matching(identifier:"launchSplash").firstMatch
+        XCTAssertTrue(splash.waitForExistence(timeout:8))
+        Thread.sleep(forTimeInterval:0.9)
+        let capture = XCUIScreen.main.screenshot()
+        let data = capture.pngRepresentation
+        XCTAssertGreaterThan(data.count,50000)
+        let file = XCTAttachment(data:data,uniformTypeIdentifier:"public.png")
+        file.name = "Prism-00-Launch.png"
+        file.lifetime = .keepAlways
+        add(file)
     }
 
     @MainActor func testSixPages() throws {
@@ -225,11 +250,11 @@ final class Screenshots: XCTestCase {
             tap("orbit")
             tap("star\(index)")
         }
-        XCTAssertTrue(element("details").waitForExistence(timeout:15))
+        XCTAssertTrue(element("heroTouch").waitForExistence(timeout:15))
         XCTAssertFalse(element("miniPlay").exists)
         let baseline = try sharpness(shot("01-Home"))
         XCTAssertGreaterThan(baseline,3)
-        tap("details")
+        tap("heroTouch")
         XCTAssertTrue(element("detailBack").waitForExistence(timeout:8))
         XCTAssertFalse(element("technicalSpecs").exists)
         XCTAssertFalse(app.staticTexts["技术参数"].exists)
@@ -290,6 +315,9 @@ final class Screenshots: XCTestCase {
         tap("lens3")
         XCTAssertTrue(element("librarymovie-354912").waitForExistence(timeout:6))
         XCTAssertTrue(gone("librarysnapshot-sintel"))
+        tap("lens5")
+        XCTAssertTrue(element("liveChannel").waitForExistence(timeout:6))
+        shot("14-LiveTV")
         tap("lens0")
         XCTAssertTrue(element("librarysnapshot-sintel").waitForExistence(timeout:6))
         navigate(2)
@@ -313,7 +341,7 @@ final class Screenshots: XCTestCase {
         tap("advanced")
         XCTAssertTrue(element("expandDanmu").waitForExistence(timeout:6))
         XCTAssertTrue(app.staticTexts["播放与字幕"].exists)
-        XCTAssertTrue(app.staticTexts["关于 Prism · 3.4.1"].exists)
+        XCTAssertTrue(app.staticTexts["关于 Prism · 4.5.0"].exists)
         XCTAssertEqual(app.buttons["中文优先"].firstMatch.value as? String,"已选")
         XCTAssertFalse(element("danmuInput").exists)
         XCTAssertFalse(element("saveDanmu").exists)
@@ -323,21 +351,24 @@ final class Screenshots: XCTestCase {
         navigate(1)
         tap("addSource")
         tap("personalDrives")
-        for i in 0..<11 { XCTAssertTrue(element("drive"+String(i)).waitForExistence(timeout:5)) }
+        for i in 0..<9 { XCTAssertTrue(element("drive"+String(i)).waitForExistence(timeout:5)) }
+        XCTAssertFalse(element("drive9").exists)
         XCTAssertFalse(element("client115").exists)
         XCTAssertFalse(element("openListAddress").exists)
+        XCTAssertTrue(element("moreGateways").exists)
         shot("10-BindCard")
-        tap("drive2")
-        XCTAssertTrue(element("client115").waitForExistence(timeout:5))
-        XCTAssertTrue(gone("bindClose"))
-        tap("client115")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:6))
-        tap("keyboardDone")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout:5))
-        tap("bindBack")
-        XCTAssertTrue(gone("client115"))
-        tap("bindClose")
-        XCTAssertTrue(gone("drive3"))
+        tap("moreGateways")
+        XCTAssertTrue(element("drive9").waitForExistence(timeout:5))
+        XCTAssertTrue(element("drive10").waitForExistence(timeout:5))
+        tap("moreGateways")
+        tap("drive0")
+        XCTAssertTrue(element("qrBox").waitForExistence(timeout:6))
+        XCTAssertTrue(element("qrImage").waitForExistence(timeout:6))
+        XCTAssertTrue(app.staticTexts["请用 夸克网盘 App 扫一扫"].waitForExistence(timeout:5))
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '://'")).firstMatch.exists)
+        shot("15-QRBox")
+        tap("qrClose")
+        XCTAssertTrue(gone("qrBox"))
         navigate(3)
         hidden()
         navigate(1)
@@ -366,11 +397,13 @@ final class Screenshots: XCTestCase {
         visible()
         shot("12-ProfileDrives")
         tap("pass0")
-        tap("bindBack")
-        tap("bindClose")
+        XCTAssertTrue(element("qrBox").waitForExistence(timeout:6))
+        XCTAssertTrue(app.staticTexts["请用 百度网盘 App 扫一扫"].waitForExistence(timeout:5))
+        tap("qrClose")
+        XCTAssertTrue(gone("qrBox"))
         app.terminate()
         app.launch()
-        XCTAssertTrue(element("details").waitForExistence(timeout:15))
+        XCTAssertTrue(element("heroTouch").waitForExistence(timeout:15))
         navigate(3)
         visible()
         navigate(1)

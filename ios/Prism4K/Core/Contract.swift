@@ -85,6 +85,9 @@ struct Movie: Codable, Identifiable {
     var genres: [String]?
     var best_spec: Probe?
     var overview: String?
+    var director: String?
+    var writers: [String]?
+    var runtime: Int?
     var seasons: [Season]?
     var cast: [ActorCredit]?
     var recommendations: [Movie]?
@@ -98,7 +101,7 @@ struct Movie: Codable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case catalogSource, doubanID
         case tmdb_id, media_type, title, original_title, logo_url, backdrop_url, poster_url
-        case aura_colors, year, rating, genres, best_spec, overview, seasons, cast, recommendations
+        case aura_colors, year, rating, genres, best_spec, overview, director, writers, runtime, seasons, cast, recommendations
         case similar
     }
     var id: String { localID ?? doubanID.map { "douban-\(media_type)-\($0)" } ?? "\(media_type)-\(tmdb_id)" }

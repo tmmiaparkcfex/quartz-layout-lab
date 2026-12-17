@@ -79,8 +79,26 @@ extension Cinema {
         }
         films[0].backdrop_url = art("rAiYTfKGqDCRIIqo664sY9XZIvQ",size:"w1280")
         films[0].genres = ["科幻","冒险"]
-        films[0].overview = "在地球逐渐失去生机的未来，库珀和同伴穿过土星附近的虫洞，寻找人类可以生存的新家园。"
+        films[0].director = "克里斯托弗·诺兰"
+        films[0].runtime = 169
+        films[0].rating = 8.5
+        films[0].aura_colors = ["#1B2A4A","#5C8DFF","#D9B26F"]
+        films[0].overview = "在地球逐渐失去生机的未来，库珀和同伴穿过土星附近的虫洞，在时间被极度拉伸的陌生星系里寻找人类可以生存的新家园。"
         films[0].recommendations = Array(films.dropFirst())
+        films[1].backdrop_url = art("8b8R8l88Qje9dn9OE8PY05Nxl1X",size:"w1280")
+        films[1].genres = ["科幻","冒险"]
+        films[1].director = "丹尼斯·维伦纽瓦"
+        films[1].runtime = 166
+        films[1].rating = 8.0
+        films[1].aura_colors = ["#6B4423","#D99A5B","#E8D6B8"]
+        films[1].overview = "保罗随家族接管盛产香料的沙漠星球厄拉科斯，在阴谋与预言之间踏上成为救世主的命运之路。"
+        films[2].backdrop_url = art("gajva2L0rPYkEWjzgFlBXCAVBE5",size:"w1280")
+        films[2].genres = ["科幻","悬疑"]
+        films[2].director = "丹尼斯·维伦纽瓦"
+        films[2].runtime = 163
+        films[2].rating = 8.3
+        films[2].aura_colors = ["#25324A","#7AA2E3","#D9B26F"]
+        films[2].overview = "银翼杀手K在追查一桩旧案时，意外揭开复制人秘密与自身身世的真相。"
         films[0].cast = [
             ActorCredit(name:"克里斯托弗·诺兰",profile_url:art("xuAIuYSmsUzKlUMBFGVZaWsY3DZ",size:"w342"),character:"导演"),
             ActorCredit(name:"马修·麦康纳",profile_url:art("lCySuYjhXix3FzQdS4oceDDrXKI",size:"w342"),character:"库珀"),
@@ -103,6 +121,28 @@ extension Cinema {
         clip.backdrop_url = clip.poster_url
         clip.overview = "Blender Foundation · Sintel 官方预告片。弹幕为本地演示。"
         library[clip.id] = LibraryEntry(movie:clip,source:"test",input:.fixture(url),artHeaders:[:])
+        // Simulator-only live fixtures used to verify 16:9 live hall and
+        // duplicate channel merging (3 安徽卫视 lines + 3 other channels).
+        let liveSeed: [(String,String)] = [
+            ("安徽卫视 高清","https://live.invalid/ah1.m3u8"),
+            ("安徽卫视 超清","https://live.invalid/ah2.m3u8"),
+            ("安徽卫视","https://live.invalid/ah3.m3u8"),
+            ("CCTV-1 综合","https://live.invalid/cctv1.m3u8"),
+            ("CCTV-5 体育","https://live.invalid/cctv5.m3u8"),
+            ("湖南卫视","https://live.invalid/hunan.m3u8"),
+            ("翡翠台","https://live.invalid/tvb.m3u8")
+        ]
+        for (index,item) in liveSeed.enumerated() {
+            let title = item.0
+            let channelURL = URL(string:item.1)!
+            var movie = Movie(tmdb_id:0,media_type:"tv",title:title)
+            movie.localID = "snapshot-live-\(index)"
+            movie.genres = ["直播"]
+            movie.catalogSource = "fixture"
+            let video = TVBoxVideo(name:title,url:channelURL,drive:nil,live:true,logo:nil,playlist:true)
+            library[movie.id] = LibraryEntry(movie:movie,subscription:video,source:"test-live",
+                                             input:.fixture(url),backups:[],artHeaders:[:])
+        }
     }
 }
 #endif

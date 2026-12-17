@@ -74,6 +74,9 @@ final class DriveShelfTests: XCTestCase {
         XCTAssertTrue(Drive.tianyi_cloud.acceptsAuthorization(URL(string:"https://open.e.189.cn/api/account/qrClinentLogin.do?paras=x")!))
         XCTAssertTrue(Drive.xunlei.acceptsAuthorization(URL(string:"https://xluser-ssl.xunlei.com/api/v1/reurl?action=scan&code=x")!))
         XCTAssertTrue(Drive.pikpak.acceptsAuthorization(URL(string:"https://mypikpak.com/drive/qr-login?client_id=x")!))
+        XCTAssertTrue(Drive.baidu.acceptsAuthorization(URL(string:"https://passport.baidu.com/v2/api/qrcode?sign=x")!))
+        XCTAssertTrue(Drive.pan123.acceptsAuthorization(URL(string:"https://login.123pan.com/api/user/qr-code/result?uniID=x")!))
+        XCTAssertTrue(Drive.pan115.acceptsAuthorization(URL(string:"https://115.com/scan/dg-abc")!))
         XCTAssertFalse(Drive.quark.acceptsAuthorization(URL(string:"https://su.quark.cn.evil.invalid/")!))
         XCTAssertNoThrow(try KitBridge.draft(.openlist,id:"test",secret:"fixture",address:"http://192.168.1.20:5244"))
     }
@@ -82,8 +85,10 @@ final class DriveShelfTests: XCTestCase {
         let vault = MemoryCredentialVault()
         let store = AccountStore(vault:vault,transport:GatewayReplay())
         XCTAssertThrowsError(try KitBridge.draft(.openlist,id:"test",secret:"fixture",address:"http://gateway.invalid"))
-        XCTAssertThrowsError(try KitBridge.draft(.pan123,id:"test",secret:"",address:""))
-        XCTAssertThrowsError(try KitBridge.draft(.pan115,id:"0000",secret:"",address:""))
+        // 123 and 115 now use free QR login; no developer AppID/Secret form is required.
+        XCTAssertNoThrow(try KitBridge.draft(.pan123,id:"",secret:"",address:""))
+        XCTAssertNoThrow(try KitBridge.draft(.pan115,id:"",secret:"",address:""))
+        XCTAssertNoThrow(try KitBridge.draft(.baidu,id:"",secret:"",address:""))
         let draft = try KitBridge.draft(.openlist,id:"test",secret:"fixture",address:"https://gateway.invalid",transport:GatewayReplay())
         XCTAssertThrowsError(try store.commit(draft))
         for await state in draft.login() {

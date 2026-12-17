@@ -46,14 +46,18 @@ public struct Pan115Drive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
         let http = self.http
         let session = self.session
         let clock = environment.clock
-        return AsyncStream { stream in
+        if let app = config.clientID, Pan115Drive.validApp(app) {
+            return openPlatformLogin(app: app, http: http, session: session, clock: clock)
+        }
+        return webQRLogin(http: http, session: session, clock: clock)
+    }
+
+    private func openPlatformLogin(app: String, http: HTTPClient, session: CredentialSession,
+                                   clock: @escaping @Sendable () -> Date) -> AsyncStream<QRLoginState> {
+        AsyncStream { stream in
             let task = Task {
                 defer { stream.finish() }
                 do {
-                    guard let app = config.clientID, Pan115Drive.validApp(app) else {
-                        stream.yield(.unavailable("请先填写获批的 115 AppID"))
-                        return
-                    }
                     let verifier = SecureRandom.base64URL(SecureRandom.bytes(48))
                     let challenge = SecureRandom.base64URL(SHA256.hash(Data(verifier.utf8)))
                     let device = try await Pan115Drive.begin(app: app, challenge: challenge, http: http)
@@ -92,6 +96,113 @@ public struct Pan115Drive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
             stream.onTermination = { _ in task.cancel() }
         }
     }
+
+    // MARK: Free web QR login (no developer AppID required)
+
+    struct WebQRDevice: Sendable {
+        let uid: String
+        let time: String
+        let sign: String
+        let qrcode: String
+    }
+
+    static func webQRBegin(http: HTTPClient) async throws -> WebQRDevice {
+        let url = try HTTPBuild.url("https://qrcodeapi.115.com/api/1.0/web/1.0/token")
+        let request = try HTTPBuild.request(url, method:"GET", headers: [
+            "User-Agent": webUserAgent, "Accept": "application/json", "Referer": "https://115.com/"
+        ])
+        let response = try await http.send(request)
+        guard (200..<300).contains(response.status), let object = JSONAny.object(response.data),
+              JSONAny.int(object, "state") != 0 else { throw PrismError.denied }
+        let data = JSONAny.dict(object, "data") ?? JSONAny.payload(object)
+        guard let uid = JSONAny.string(data, "uid"), !uid.isEmpty,
+              let sign = JSONAny.string(data, "sign"), !sign.isEmpty,
+              let qrcode = JSONAny.string(data, "qrcode"), !qrcode.isEmpty,
+              qrcode.lowercased().hasPrefix("https://115.com/") || qrcode.lowercased().hasPrefix("https://qrcodeapi.115.com/") else {
+            throw PrismError.malformed
+        }
+        let time = JSONAny.string(data, "time") ?? ""
+        return WebQRDevice(uid:uid,time:time,sign:sign,qrcode:qrcode)
+    }
+
+    static func webQRStatus(_ device: WebQRDevice, http: HTTPClient) async throws -> Int {
+        let url = try HTTPBuild.url("https://qrcodeapi.115.com/get/status/",
+                                    query:["uid":device.uid,"time":device.time,"sign":device.sign])
+        let request = try HTTPBuild.request(url, method:"GET", headers: [
+            "User-Agent": webUserAgent, "Accept": "application/json", "Referer": "https://115.com/"
+        ])
+        let response = try await http.send(request)
+        guard (200..<300).contains(response.status), let object = JSONAny.object(response.data) else {
+            throw PrismError.denied
+        }
+        if let status = JSONAny.int(JSONAny.dict(object, "data") ?? [:], "status") { return status }
+        if let status = JSONAny.int(object, "status") { return status }
+        throw PrismError.malformed
+    }
+
+    static func webQRExchange(_ device: WebQRDevice, http: HTTPClient) async throws -> (cookie: String, account: String) {
+        let url = try HTTPBuild.url("https://passportapi.115.com/app/1.0/web/1.0/login/qrcode")
+        let request = try HTTPBuild.request(url, method:"POST", headers: [
+            "User-Agent": webUserAgent, "Accept": "application/json", "Referer": "https://115.com/",
+            "Origin": "https://115.com", "Content-Type": "application/x-www-form-urlencoded"
+        ], body: HTTPBuild.formBody(["uid":device.uid,"time":device.time,"sign":device.sign]))
+        let response = try await http.send(request)
+        guard (200..<300).contains(response.status) else { throw PrismError.denied }
+        let object = JSONAny.object(response.data)
+        let payload = object.map { (JSONAny.dict($0, "data") ?? JSONAny.payload($0)) } ?? [:]
+        let cookie = HTTPBuild.cookieHeader(from:response)
+            ?? JSONAny.string(payload, "cookie")
+            ?? (object.map { JSONAny.string($0, "cookie") } ?? nil)
+        guard let cookie, !cookie.isEmpty, HTTPBuild.isHeaderSafe(cookie) else {
+            throw PrismError.denied
+        }
+        let account = JSONAny.string(payload, "user_id")
+            ?? JSONAny.string(payload, "user_name")
+            ?? JSONAny.string(payload, "nickname")
+            ?? "115-\(device.uid.prefix(8))"
+        return (cookie, WireCheck.account(account).isEmpty ? "115-\(device.uid.prefix(8))" : account)
+    }
+
+    private func webQRLogin(http: HTTPClient, session: CredentialSession,
+                            clock: @escaping @Sendable () -> Date) -> AsyncStream<QRLoginState> {
+        AsyncStream { stream in
+            let task = Task {
+                defer { stream.finish() }
+                do {
+                    let device = try await Pan115Drive.webQRBegin(http: http)
+                    stream.yield(.code(device.qrcode, URL(string:device.qrcode)))
+                    let deadline = clock().addingTimeInterval(180)
+                    while clock() < deadline {
+                        try Task.checkCancellation()
+                        let status: Int
+                        do { status = try await Pan115Drive.webQRStatus(device, http: http) }
+                        catch let error as URLError where error.code == .timedOut { continue }
+                        if status == 2 {
+                            let result = try await Pan115Drive.webQRExchange(device, http: http)
+                            let credential = DriveCredential(
+                                account: WireCheck.account(result.account),
+                                expiresAt: clock().addingTimeInterval(30 * 24 * 3600),
+                                cookie: result.cookie,
+                                extras: ["web_qr":"1"]
+                            )
+                            try await session.save(credential)
+                            stream.yield(.success)
+                            return
+                        }
+                        if status < 0 { break }
+                        try await Task.sleep(nanoseconds: 1_000_000_000)
+                    }
+                    stream.yield(.unavailable("二维码已取消或过期，请重新扫描"))
+                } catch is CancellationError {
+                } catch {
+                    stream.yield(.unavailable("115 云盘扫码未完成：\(Pan115Drive.describe(error))"))
+                }
+            }
+            stream.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    static let webUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Prism4K/4.5"
 
     public func renew() async throws { _ = try await session.refreshNow() }
     public func logout() async { await session.clear() }

@@ -38,11 +38,11 @@ struct DriveShelf {
 
 extension Drive {
     enum Access: Equatable { case qr, device, client, server }
+    static let primaryChinese: [Drive] = [.quark,.aliyun,.baidu,.pan115,.pan123,.uc,.tianyi_cloud,.mobile_cloud,.xunlei]
+    static let secondaryGateways: [Drive] = [.pikpak,.openlist]
     var accessMode: Access {
         switch self {
-        case .aliyun, .quark, .mobile_cloud, .tianyi_cloud, .uc, .xunlei, .pikpak: .qr
-        case .pan115, .baidu: .device
-        case .pan123: .client
+        case .aliyun, .quark, .baidu, .pan115, .pan123, .mobile_cloud, .tianyi_cloud, .uc, .xunlei, .pikpak: .qr
         case .openlist, .magnet: .server
         }
     }
@@ -61,14 +61,14 @@ extension Drive {
         switch self {
         case .pan115: return host == "115.com" || host.hasSuffix(".115.com")
         case .aliyun: return ["openapi.alipan.com","www.alipan.com","www.aliyundrive.com","auth.alipan.com","passport.aliyundrive.com","open.alipan.com"].contains(host)
-        case .baidu: return ["openapi.baidu.com","open.baidu.com","pan.baidu.com","wappass.baidu.com"].contains(host)
+        case .baidu: return ["openapi.baidu.com","open.baidu.com","pan.baidu.com","wappass.baidu.com","passport.baidu.com"].contains(host)
         case .quark: return ["uop.quark.cn","su.quark.cn","pan.quark.cn"].contains(host)
         case .uc: return ["api.open.uc.cn","su.uc.cn","drive.uc.cn"].contains(host)
         case .mobile_cloud: return ["yun.139.com","caiyun.139.com","user-njs.yun.139.com"].contains(host)
         case .tianyi_cloud: return ["open.e.189.cn","cloud.189.cn","api.cloud.189.cn"].contains(host)
         case .xunlei: return ["xluser-ssl.xunlei.com","i.xunlei.com","pan.xunlei.com"].contains(host)
         case .pikpak: return ["mypikpak.com","www.mypikpak.com","user.mypikpak.com"].contains(host)
-        case .pan123: return ["123pan.com","www.123pan.com","123865.com","www.123865.com","123684.com","www.123684.com","123912.com","www.123912.com"].contains(host)
+        case .pan123: return ["123pan.com","www.123pan.com","yun.123pan.cn","www.123pan.cn","login.123pan.com","123865.com","www.123865.com","123684.com","www.123684.com","123912.com","www.123912.com"].contains(host)
         case .openlist, .magnet: return false
         }
     }

@@ -28,10 +28,10 @@ struct BuiltInTMDBScraper {
     let key: String
     var http = EngineHTTP()
     var cache = EngineCache()
-    private func fetch(_ path: String,_ q: [String:String] = [:]) async throws -> ObjectMap {
+    private func fetch(_ path: String,_ q: [String:String] = [:],language: String = "zh-CN") async throws -> ObjectMap {
         guard !key.isEmpty else { throw PrismError.configuration }
         return try await http.json("https://api.themoviedb.org/3/"+path,
-            q.merging(["api_key":key,"language":"zh-CN"]) { _,v in v })
+            q.merging(["api_key":key,"language":language]) { _,v in v })
     }
     private func image(_ path: String,_ size: String) -> String? {
         guard path.capture(#"^/[a-z0-9_-]+\.(?:jpg|png|webp)$"#) != nil else { return nil }
@@ -46,6 +46,10 @@ struct BuiltInTMDBScraper {
         m.year = Int(r.str("release_date","first_air_date").prefix(4))
         m.rating = Double(r.str("vote_average"))
         m.overview = r.str("overview")
+        if let runtime = Int(r.str("runtime")), runtime > 0 { m.runtime = runtime }
+        if m.runtime == nil, let runs = r["episode_run_time"] as? [Int], let first = runs.first, first > 0 {
+            m.runtime = first
+        }
         m.genres = r.rows("genres").map { $0.str("name") }
         if m.genres?.isEmpty != false {
             let names = [878:"科幻",10765:"科幻",28:"动作",10759:"动作",9648:"悬疑",16:"动画",99:"纪录片",12:"冒险",18:"剧情",35:"喜剧",80:"犯罪",53:"惊悚",14:"奇幻",10749:"爱情",27:"恐怖"]
@@ -99,6 +103,17 @@ struct BuiltInTMDBScraper {
         if let hit: Movie = cache.load(path), hit.id == "\(item.media_type)-\(item.tmdb_id)" { return hit }
         let r = try await fetch(base,["append_to_response":"images,credits,recommendations","include_image_language":"zh,en,null"])
         guard var m = card(r,type:item.media_type), m.tmdb_id == item.tmdb_id else { throw PrismError.malformed }
+        if m.overview?.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty != false {
+            // Chinese overview is required on the flagship stage. If TMDB has
+            // no zh-CN translation, fall back to English and then zh-TW.
+            for language in ["en-US","zh-TW"] {
+                if let fallback = try? await fetch(base,["append_to_response":"credits"],language:language),
+                   let text = fallback.str("overview").trimmingCharacters(in:.whitespacesAndNewlines).nonEmpty {
+                    m.overview = text
+                    break
+                }
+            }
+        }
         let logos = r.mapAt("images").rows("logos")
         for lang in ["zh","en",""] {
             if let logo = logos.first(where:{ $0.str("iso_639_1") == lang }),
@@ -106,7 +121,16 @@ struct BuiltInTMDBScraper {
         }
         let credits = r.mapAt("credits")
         let directors = credits.rows("crew").filter { $0.str("job") == "Director" }
-        m.cast = (directors + credits.rows("cast")).prefix(24).map {
+        let createdBy = r.rows("created_by").filter { !$0.str("name").isEmpty }
+        let directorNames = (directors + createdBy).map { $0.str("name") }
+        var seenDirectors = Set<String>()
+        m.director = directorNames.filter { seenDirectors.insert($0).inserted }.prefix(2).joined(separator:" / ").nonEmpty
+        let writerNames = credits.rows("crew").filter { ["Writer","Screenplay","Story","Creator"].contains($0.str("job")) }
+            .map { $0.str("name") } + createdBy.map { $0.str("name") }
+        var seenWriters = Set<String>()
+        let writers = writerNames.filter { !$0.isEmpty && seenWriters.insert($0).inserted }
+        if !writers.isEmpty { m.writers = Array(writers.prefix(4)) }
+        m.cast = (directors + createdBy + credits.rows("cast")).prefix(24).map {
             ActorCredit(name:$0.str("name"),profile_url:image($0.str("profile_path"),"w185"),character:$0.str("character","job"))
         }
         m.recommendations = r.mapAt("recommendations").rows("results").compactMap { card($0,type:item.media_type) }

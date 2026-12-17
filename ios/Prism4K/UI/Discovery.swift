@@ -43,17 +43,21 @@ private struct Lenses: View {
 extension Cinema {
     func matches(_ movie: Movie,lens: Int) -> Bool {
         let subscription = library[movie.id]?.subscription
+        let isLive = subscription?.live == true
         switch lens {
-        case 1: return movie.media_type == "movie" && subscription?.live != true
-        case 2: return movie.media_type == "tv"
-        case 3: return movie.genres?.contains("动画") == true
-        case 4: return subscription != nil
-        case 5: return subscription?.live == true
-        default: return true
+        case 1: return movie.media_type == "movie" && !isLive
+        case 2: return movie.media_type == "tv" && !isLive
+        case 3: return movie.genres?.contains("动画") == true && !isLive
+        case 4: return subscription != nil && !isLive
+        case 5: return isLive
+        default: return !isLive
         }
     }
     var savedMovies: [Movie] {
         var seen = Set<String>()
+        if hasRealUserSource {
+            return realUserMovies.filter { favorites.contains($0.id) && seen.insert($0.id).inserted }
+        }
         return (catalogue + BuiltInSeedCatalog.films + favoriteCards).filter { favorites.contains($0.id) && seen.insert($0.id).inserted }
     }
 }
@@ -63,6 +67,7 @@ struct Garage: View {
     let portal: Namespace.ID
     @State private var choice = 0
     @State private var source: String?
+    @State private var noticeExpanded = false
     private let colors = [Ink.cyan,Color(rgb:0xFF925F),Ink.violet,Ink.green]
     private let groups: [[Connection.Kind]] = [[.tvbox],[.emby,.plex,.jellyfin],[.smb,.dav],[.local]]
     private let names = ["TVBox 与 M3U","Emby 与 Plex","NAS 与 WebDAV","本地文件与网盘"]
@@ -98,10 +103,32 @@ struct Garage: View {
                     }.accessibilityIdentifier("addSource")
                 }
                 if let notice = app.importNotice {
-                    HStack(alignment:.top) {
-                        Text(notice).font(.callout).fixedSize(horizontal:false,vertical:true)
-                        Button { app.importNotice = nil } label: { Image(systemName:"xmark").iconButton(30) }.accessibilityIdentifier("noticeClose")
-                    }.padding(14).aurora(Ink.cyan)
+                    VStack(alignment:.leading,spacing:8) {
+                        HStack(spacing:8) {
+                            Image(systemName:"checkmark.circle.fill").font(.caption).foregroundStyle(Ink.cyan)
+                            Text(notice).font(.caption.weight(.semibold)).lineLimit(2)
+                                .fixedSize(horizontal:false,vertical:true)
+                            Spacer(minLength:4)
+                            if let detail = app.importNoticeDetail, detail != notice, !detail.isEmpty {
+                                Button { withAnimation(Motion.pop) { noticeExpanded.toggle() } } label: {
+                                    HStack(spacing:3) {
+                                        Text("详情").font(.caption.bold())
+                                        Image(systemName:"chevron.down").font(.caption2).rotationEffect(.degrees(noticeExpanded ? 180:0))
+                                    }.padding(.horizontal,9).frame(height:28)
+                                        .background(Capsule().fill(.white.opacity(0.10)))
+                                }.accessibilityIdentifier("noticeInfo")
+                            }
+                            Button { app.importNotice = nil; app.importNoticeDetail = nil; noticeExpanded = false } label: {
+                                Image(systemName:"xmark").font(.caption.bold()).frame(width:28,height:28)
+                                    .background(.white.opacity(0.08),in:Circle())
+                            }.accessibilityIdentifier("noticeClose").accessibilityLabel("关闭提示")
+                        }
+                        if noticeExpanded, let detail = app.importNoticeDetail, detail != notice {
+                            Text(detail).font(.caption2).foregroundStyle(Ink.secondary)
+                                .fixedSize(horizontal:false,vertical:true).padding(.top,2)
+                                .transition(.opacity.combined(with:.move(edge:.top)))
+                        }
+                    }.padding(.horizontal,12).padding(.vertical,9).bubble().overlay(Capsule().strokeBorder(Ink.cyan.opacity(0.18),lineWidth:0.6))
                 }
                 ScrollView(.horizontal) {
                     HStack(spacing:10) {
@@ -126,7 +153,19 @@ struct Garage: View {
                 }.scrollIndicators(.hidden).scrollDismissesKeyboard(.interactively)
                 Lenses(choice:$choice)
                 if library.isEmpty && app.connections.isEmpty && source == nil && choice == 0 { matrix }
-                if !filtered.isEmpty { Mosaic(rows:filtered,portal:portal,scope:"library") }
+                if choice == 5 {
+                    if app.liveChannels.isEmpty {
+                        VStack(spacing:10) {
+                            Image(systemName:"antenna.radiowaves.left.and.right").font(.largeTitle).foregroundStyle(Ink.cyan)
+                            Text("暂无直播频道").font(Ink.card)
+                            Text("导入 M3U 或 TVBox 直播源后，会自动按频道名去重合并并按分组展示。")
+                                .font(.caption).foregroundStyle(Ink.secondary).multilineTextAlignment(.center)
+                        }.frame(maxWidth:.infinity).padding(.vertical,30)
+                    } else {
+                        LiveTVHall(channels:app.liveChannels)
+                            .accessibilityIdentifier("liveTVHall")
+                    }
+                } else if !filtered.isEmpty { Mosaic(rows:filtered,portal:portal,scope:"library") }
                 else if !library.isEmpty || !app.connections.isEmpty || choice != 0 {
                     Button { choice = 0; source = nil; add() } label: {
                         Label("此分类暂无影片 · 添加来源",systemImage:"plus.circle").font(Ink.card).padding(16).aurora(Ink.cyan)
@@ -194,7 +233,8 @@ struct Finder: View {
 
     private var discoveries: [Movie] {
         var seen = Set<String>()
-        return (app.catalogue + BuiltInSeedCatalog.films).filter { m in
+        let source = app.hasRealUserSource ? app.realUserMovies : (app.catalogue + BuiltInSeedCatalog.films)
+        return source.filter { m in
             guard seen.insert(m.id).inserted else { return false }
             guard let genre else { return true }
             if genre == 5 { return (m.rating ?? 0) >= 8 }
@@ -202,9 +242,13 @@ struct Finder: View {
         }
     }
     private var hits: [Movie] {
-        let local = (app.catalogue + BuiltInSeedCatalog.films + app.favoriteCards).filter { $0.title.localizedCaseInsensitiveContains(term) || $0.original_title?.localizedCaseInsensitiveContains(term) == true }
+        let base = app.hasRealUserSource ? Array(app.realUserMovies) : (app.catalogue + BuiltInSeedCatalog.films + app.favoriteCards)
+        let local = base.filter {
+            $0.title.localizedCaseInsensitiveContains(term) || $0.original_title?.localizedCaseInsensitiveContains(term) == true
+        }
         var seen = Set<String>()
-        return (local.filter { $0.localID != nil } + remote + local).filter { app.matches($0,lens:choice) && seen.insert($0.id).inserted }
+        let remoteHits = app.hasRealUserSource ? [] : remote
+        return (local.filter { $0.localID != nil } + remoteHits + local).filter { app.matches($0,lens:choice) && seen.insert($0.id).inserted }
     }
     var body: some View {
         VStack(alignment:.leading,spacing:16) {
@@ -250,6 +294,7 @@ struct Finder: View {
                 remote = []; loading = false; choice = 0; genre = nil
                 let q = term
                 guard !q.isEmpty else { return }
+                guard !app.hasRealUserSource else { return }
                 loading = true
                 try? await Task.sleep(for:.milliseconds(260))
                 if Task.isCancelled { return }

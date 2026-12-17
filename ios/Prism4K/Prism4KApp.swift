@@ -55,6 +55,10 @@ struct FocusCard {
     @Published var initialDrive: Drive?
     @Published var pending: Selection?
     @Published var importNotice: String?
+    @Published var importNoticeDetail: String?
+    @Published var backdropMovie: Movie?
+    @Published var splashDone = false
+    var livePlaybackEntries = [String:LibraryEntry]()
     @Published var watched = Set(UserDefaults.standard.stringArray(forKey:"watched") ?? [])
     @Published var drives = Drives.bound
     var driveShelf: DriveShelf {
@@ -73,10 +77,80 @@ struct FocusCard {
     @Published var favorites = Set(UserDefaults.standard.stringArray(forKey:"favorites") ?? [])
     @Published var history = (try? JSONDecoder().decode([String:History].self,from:UserDefaults.standard.data(forKey:"history") ?? Data())) ?? [:]
 
-    var wall: [Movie] { library.values.map(\.movie).sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending } }
+    private func isSimulatorFixture(_ entry: LibraryEntry) -> Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        if case .fixture = entry.input { return true }
+        #endif
+        return false
+    }
+    var wall: [Movie] {
+        library.values.filter { $0.subscription?.live != true }.map(\.movie)
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+    var realUserEntries: [LibraryEntry] {
+        library.values.filter { $0.subscription?.live != true && !isSimulatorFixture($0) }
+    }
+    var hasRealUserSource: Bool {
+        !realUserEntries.isEmpty || library.values.contains { $0.subscription?.live == true && !isSimulatorFixture($0) }
+    }
+    var realUserMovies: [Movie] {
+        realUserEntries.map(\.movie).sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+    var fixtureMovies: [Movie] {
+        library.values.filter { $0.subscription?.live != true && isSimulatorFixture($0) }.map(\.movie)
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+    var liveChannels: [LiveChannel] {
+        let entries = library.values.compactMap { entry -> LiveChannelEntry? in
+            guard let sub = entry.subscription, sub.live else { return nil }
+            return LiveChannelEntry(movieID:entry.movie.id,video:sub)
+        }
+        return LiveChannelGuide.merge(Array(entries))
+    }
+    var curatedHome: HomeCuratorResult {
+        HomeCurator.curate(home:home,userMovies:realUserMovies,live:liveChannels,
+                           fixtures:fixtureMovies,hasRealUserSource:hasRealUserSource)
+    }
+    var backdropPaletteMovie: Movie? {
+        detail?.movie ?? preview?.movie ?? backdropMovie ?? curatedHome.heroPool.first ?? wall.first ?? BuiltInSeedCatalog.films.first
+    }
     var catalogue: [Movie] {
         var seen = Set<String>()
+        if hasRealUserSource {
+            return realUserMovies.filter { seen.insert($0.id).inserted }
+        }
         return (home.hero_banners + home.shelves.flatMap(\.items) + wall).filter { seen.insert($0.id).inserted }
+    }
+    func libraryEntry(for id: String) -> LibraryEntry? {
+        library[id] ?? livePlaybackEntries[id]
+    }
+    func playLive(_ channel: LiveChannel) {
+        let matching = library.values.filter { entry in
+            guard let sub = entry.subscription, sub.live else { return false }
+            let canonical = LiveChannelGuide.canonicalName(sub.name)
+            let key = canonical.normalizedTitle.isEmpty ? sub.name.normalizedTitle : canonical.normalizedTitle
+            return key == channel.id
+        }
+        guard let first = matching.first else { notice("直播频道不可用"); return }
+        var movie = Movie(tmdb_id:0,media_type:"tv",title:channel.name)
+        movie.localID = "live-"+channel.id
+        movie.poster_url = channel.logoURL?.absoluteString
+        movie.backdrop_url = channel.logoURL?.absoluteString
+        movie.genres = ["直播"]
+        movie.catalogSource = "live"
+        let backups = matching.dropFirst().map(\.input)
+        var entry = first
+        entry.movie = movie
+        entry.subscription = channel.primary ?? first.subscription
+        entry.backups = Array(backups)
+        livePlaybackEntries[movie.id] = entry
+        Motion.cinemaStage.fire()
+        backdropMovie = movie
+        withAnimation(Motion.stage) {
+            preview = nil
+            detail = nil
+            playing = Selection(movie:movie)
+        }
     }
     private var pillTask: Task<Void,Never>?
     private var ingest = [String:Task<Void,Never>]()
@@ -239,11 +313,15 @@ struct FocusCard {
         var c = draft
         let entries: [LibraryEntry]
         var summary: String?
+        var compactSummary: String?
+        var summaryDetail: String?
         if c.kind == .tvbox {
             let (report,rows) = try await c.subscriptionResult()
             guard !rows.isEmpty else { throw ImportFailure(detail:report.message) }
             entries = rows
             summary = report.message
+            compactSummary = report.compactNotice ?? report.message
+            summaryDetail = report.message
             c.requiredDrives = DriveShelf.catalog.filter(report.required.contains)
         } else { entries = try await c.fetch() }
         try Task.checkCancellation()
@@ -255,7 +333,8 @@ struct FocusCard {
         try Vault.store(connections + [c],"sources")
         connections.append(c)
         install(c,entries)
-        importNotice = summary
+        importNotice = compactSummary ?? summary
+        importNoticeDetail = summaryDetail ?? summary
         withAnimation(Motion.stage) { adding = false; tab = 1 }
     }
     func unbind(_ drive: Drive) async throws {
@@ -271,8 +350,10 @@ struct FocusCard {
         ingest.removeValue(forKey:id)?.cancel()
         connections = rest
         importNotice = nil
+        importNoticeDetail = nil
         online.remove(id)
         library = library.filter { $0.value.source != id }
+        livePlaybackEntries = livePlaybackEntries.filter { $0.value.source != id }
     }
     private func install(_ c: Connection, _ entries: [LibraryEntry]) {
         let token = UUID()
@@ -333,6 +414,7 @@ struct FocusCard {
     }
     func show(_ m: Movie,_ key: String,hold: Bool = false) {
         Motion.cinemaStage.fire()
+        backdropMovie = m
         withAnimation(Motion.stage) {
             let card = FocusCard(movie:m,key:key)
             if hold { preview = card } else { preview = nil; detail = card }

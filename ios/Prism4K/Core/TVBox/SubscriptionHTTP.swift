@@ -40,16 +40,17 @@ struct SubscriptionHTTP {
         }
     }
 
-    static func resolve(_ string: String, from base: URL?) -> URL? {
+    static func resolve(_ string: String, from base: URL?, allowScript: Bool = false) -> URL? {
         let raw = string.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !raw.isEmpty, raw.utf8.count <= 4096, !raw.contains("\\"),
               !raw.hasPrefix("?"), !raw.hasPrefix("#"), !raw.contains("|"),
               let resolved = URL(string:raw,relativeTo:base)?.absoluteURL,
               var parts = URLComponents(url:resolved,resolvingAgainstBaseURL:false) else { return nil }
         parts.scheme = resolved.scheme?.lowercased()
-        guard let url = parts.url, allowed(url),
-              !["jar","dex","class","py","js","mjs","lua","exe","dylib","apk","so"].contains(url.pathExtension.lowercased())
-        else { return nil }
+        let scriptLike = ["js","mjs"].contains(resolved.pathExtension.lowercased())
+        let blocked = ["jar","dex","class","py","lua","exe","dylib","apk","so"] + (allowScript ? []:["js","mjs"])
+        guard let url = parts.url, allowed(url), !blocked.contains(url.pathExtension.lowercased()),
+              !scriptLike || allowScript else { return nil }
         return url
     }
 

@@ -53,6 +53,7 @@ struct Detail: View {
     @State private var info = false
     @State private var season: Int?
     @State private var choosing = false
+    @State private var overviewExpanded = false
     private var m: Movie { full ?? app.library[focus.movie.id]?.movie ?? focus.movie }
     private var current: Season? { m.seasons?.first { $0.number == season } ?? m.seasons?.first }
     private var progress: History? { app.resume(m).flatMap { app.history[$0.id] } }
@@ -73,6 +74,16 @@ struct Detail: View {
                         TitleLogo(movie:m).frame(minHeight:34).rise(0)
                         if let source = m.displaySource { Tag(source) }
                         if !m.subtitle.isEmpty { Text(m.subtitle).font(Ink.card).foregroundStyle(Ink.secondary).rise(1) }
+                        let writerText = m.writers?.prefix(2).joined(separator:" / ").nonEmpty
+                        let creditsLine = [
+                            m.director.map { "导演 · \($0)" },
+                            writerText.map { "编剧 · \($0)" },
+                            m.runtime.map { "\($0) 分钟" }
+                        ].compactMap { $0 }.joined(separator:"   ")
+                        if !creditsLine.isEmpty {
+                            Text(creditsLine).font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.72))
+                                .fixedSize(horizontal:false,vertical:true).rise(1)
+                        }
                         if let spec = m.best_spec {
                             Button {
                                 Motion.snappyPop.fire()
@@ -86,9 +97,24 @@ struct Detail: View {
                             }
                         }
                         Button { app.play(m) } label: {
-                            Label(app.needsSource(m) ? "选择播放来源" : progress.map { "继续播放 · "+clockText($0.time) } ?? "播放",systemImage:"play.fill").cta()
+                            Label(app.needsSource(m) ? "选择播放来源" : progress.map { "继续播放 · "+clockText($0.time) } ?? "立即播放",systemImage:"play.fill").cta()
                         }.accessibilityIdentifier("detailPlay").rise(3)
-                        if let overview = m.overview { Text(overview).font(Ink.card).lineSpacing(5).foregroundStyle(Ink.secondary).rise(4) }
+                        if let overview = m.overview?.nonEmpty {
+                            VStack(alignment:.leading,spacing:8) {
+                                Text(overview).font(Ink.card)
+                                    .lineSpacing(5).foregroundStyle(Ink.secondary)
+                                    .lineLimit(overviewExpanded ? nil:5)
+                                    .fixedSize(horizontal:false,vertical:true)
+                                if overview.count > 86 {
+                                    Button { withAnimation(Motion.pop) { overviewExpanded.toggle() } } label: {
+                                        HStack(spacing:4) {
+                                            Text(overviewExpanded ? "收起简介":"展开完整剧情")
+                                            Image(systemName:"chevron.down").rotationEffect(.degrees(overviewExpanded ? 180:0))
+                                        }.font(.caption.bold()).foregroundStyle(Ink.cyan)
+                                    }.accessibilityIdentifier("overviewToggle")
+                                }
+                            }.rise(4)
+                        }
                     }.padding(.horizontal,20).padding(.top,-64)
                     if let current { episodes(current) }
                     if let people = m.cast, !people.isEmpty {
@@ -111,7 +137,7 @@ struct Detail: View {
                     let similar = (m.recommendations ?? m.similar)?.filter(\.eligible) ?? []
                     Rail(shelf:Shelf(id:"similar",title:"相关推荐",items:similar),portal:portal)
                 }.padding(.bottom,80)
-            }.scrollDismissesKeyboard(.interactively).ignoresSafeArea(edges:.top).background(Ink.black.ignoresSafeArea())
+            }.scrollDismissesKeyboard(.interactively).ignoresSafeArea(edges:.top).background(Color.clear)
             HStack(spacing:12) {
                 Button {
                     Motion.cinemaStage.fire()
@@ -121,7 +147,8 @@ struct Detail: View {
                 Button { app.favorite(m) } label: { Image(systemName:app.favorites.contains(m.id) ? "star.fill":"star").iconButton() }
                 ShareLink(item:m.title) { Image(systemName:"square.and.arrow.up").iconButton() }
             }.padding(.horizontal,20).padding(.top,8)
-        }.task(id:focus.key) {
+        }.onAppear { app.backdropMovie = m }
+        .task(id:focus.key) {
             let original = focus.movie
             if original.referenceOnly { return }
             if original.localID == nil && (original.cast == nil || original.overview == nil) {

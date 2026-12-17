@@ -134,10 +134,94 @@ struct DynamicPill: View {
     }
 }
 
+final class PaletteBox {
+    let colors: [Color]
+    init(_ colors: [Color]) { self.colors = colors }
+}
+
 final class ArtworkCache: @unchecked Sendable {
     static let shared = ArtworkCache()
     let images = NSCache<NSString,UIImage>()
-    init() { images.totalCostLimit = 80*1024*1024 }
+    let palettes = NSCache<NSString,PaletteBox>()
+    init() { images.totalCostLimit = 80*1024*1024; palettes.countLimit = 64 }
+
+    /// Three-color palette for the fluid backdrop. Prefers curated seed
+    /// palettes / TMDB aura colors, then samples the loaded poster in three
+    /// weighted regions and finally falls back to a deterministic cinema hue.
+    func palette(for movie: Movie) -> [Color] {
+        let key = ("palette:"+movie.id+"|"+(movie.poster_url ?? "")+"|"+(movie.backdrop_url ?? "")+"|"+(movie.aura_colors?.joined(separator:",") ?? "")) as NSString
+        if let hit = palettes.object(forKey:key) { return hit.colors }
+        var result = (movie.aura_colors ?? []).compactMap { hex -> Color? in
+            let cleaned = hex.trimmingCharacters(in:CharacterSet(charactersIn:"#"))
+            guard cleaned.count == 6, let value = Int(cleaned,radix:16) else { return nil }
+            return Color(rgb:value)
+        }
+        if result.count < 3 {
+            let links = [movie.poster_url,movie.backdrop_url].compactMap { $0 }
+            for link in links {
+                for suffix in ["small","wide"] {
+                    if let image = images.object(forKey:(movie.id+link+suffix) as NSString) {
+                        let sampled = ArtworkCache.palette(image)
+                        if sampled.count >= 3 { result = sampled; break }
+                    }
+                }
+                if result.count >= 3 { break }
+            }
+        }
+        if result.count == 2 {
+            result.append(result[0].opacity(0.75))
+        }
+        if result.isEmpty {
+            let fallbacks: [[Int]] = [
+                [0x2B4C7E,0x8B5CF6,0xD9A84E],[0x1F5E63,0x64D2FF,0xF4A261],
+                [0x4A2F6B,0xE066A6,0xFFB86B],[0x274C3A,0x7FB069,0xE6C27A],
+                [0x5B2A2A,0xE07A5F,0xF2CC8F],[0x25324A,0x7AA2E3,0xD9B26F]
+            ]
+            let hash = abs(movie.id.hashValue)
+            let pick = fallbacks[hash % fallbacks.count]
+            result = pick.map { Color(rgb:$0) }
+        }
+        palettes.setObject(PaletteBox(result),forKey:key)
+        return result
+    }
+
+    static func palette(_ image: UIImage) -> [Color] {
+        guard let cg = image.cgImage else { return [] }
+        let w = 24, h = 24
+        var pixels = [UInt8](repeating:0,count:w*h*4)
+        pixels.withUnsafeMutableBytes { buf in
+            let c = CGContext(data:buf.baseAddress,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,
+                              space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
+            c?.draw(cg,in:CGRect(x:0,y:0,width:w,height:h))
+        }
+        var bins = [Int:Int]()
+        for i in stride(from:0,to:pixels.count,by:4) {
+            let r = Int(pixels[i]), g = Int(pixels[i+1]), b = Int(pixels[i+2])
+            let weight = (max(r,g,b)-min(r,g,b)) + 8
+            if max(r,g,b) < 28 { continue }
+            let quant = ((r & 224)<<16) | ((g & 224)<<8) | (b & 224)
+            bins[quant,default:0] += weight
+        }
+        var picks = [Int]()
+        for item in bins.sorted(by:{ $0.value > $1.value }) {
+            let rgb = item.key
+            // Keep chromatic separation between the three palette entries.
+            if picks.contains(where: { a in
+                let dr = abs(((a >> 16) & 255)-((rgb >> 16) & 255))
+                let dg = abs(((a >> 8) & 255)-((rgb >> 8) & 255))
+                let db = abs((a & 255)-(rgb & 255))
+                return dr+dg+db < 90
+            }) { continue }
+            picks.append(rgb)
+            if picks.count == 3 { break }
+        }
+        while picks.count < 3 {
+            let base = picks.first ?? 0x355C8C
+            let shift = picks.count == 1 ? 0x384060 : 0x604030
+            picks.append(base ^ shift)
+        }
+        return picks.map { Color(rgb:$0) }
+    }
     // Decode just the initial stage and first visible rail from disk. Never
     // start a download here or do synchronous I/O in a scrolling View.body.
     func firstFrame(_ home: Home,cache: EngineCache) -> Home {

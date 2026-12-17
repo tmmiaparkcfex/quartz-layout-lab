@@ -1,6 +1,7 @@
 """Validate the final Prism4K device IPA, without extracting or executing it."""
 import plistlib
 import posixpath as path
+import re
 import struct
 import sys
 import uuid
@@ -114,14 +115,31 @@ def verify(ipa):
     images = {}
     with zipfile.ZipFile(ipa) as z:
         info = plistlib.loads(z.read(APP + "/Info.plist"))
-        if (info["CFBundleShortVersionString"], info["CFBundleVersion"]) != ("3.4.1", "35"):
+        if (info["CFBundleShortVersionString"], info["CFBundleVersion"]) != ("4.5.0", "45"):
             raise ValueError("unexpected release version")
+        if info.get("CFBundleDisplayName") != "Prism":
+            raise ValueError("unexpected display name")
         if info["NSAppTransportSecurity"] != {"NSAllowsLocalNetworking": True}:
             raise ValueError("unexpected transport security policy")
+        key = info.get("PrismMovieKey")
+        if key is not None and not re.fullmatch(r"[0-9a-fA-F]{32}", key):
+            raise ValueError("invalid internal TMDB configuration")
         if z.read(APP + "/Anime4K.glsl") != (Path(__file__).parents[1] / "Prism4K/Player/Anime4K.glsl").read_bytes():
             raise ValueError("shader does not match source")
-        if not z.read(APP + "/Assets.car"):
+        car = z.read(APP + "/Assets.car")
+        if not car:
             raise ValueError("empty attribution asset catalog")
+        icons = info.get("CFBundleIcons") or {}
+        primary = icons.get("CFBundlePrimaryIcon") or {}
+        if primary.get("CFBundleIconName") != "AppIcon" or b"AppIcon" not in car:
+            raise ValueError("missing compiled AppIcon asset catalog entry")
+        # Zero-secret source policy: no credential material or build secret may
+        # be checked into the source snapshot shipped alongside the project.
+        source_root = Path(__file__).parents[1] / "Prism4K"
+        for source in source_root.rglob("*.swift"):
+            text = source.read_text(encoding="utf-8", errors="ignore")
+            if re.search(r"(TMDB_API_KEY|PRISM_BUILD_KEY|ghp_[A-Za-z0-9]{20,}|client_secret\s*=\s*\"[A-Za-z0-9]{16,}\")", text):
+                raise ValueError(f"secret-like literal in {source.name}")
         for i in range(12):
             name = f"prism-art-{i}.jpg"
             content = z.read(APP + "/" + name)
