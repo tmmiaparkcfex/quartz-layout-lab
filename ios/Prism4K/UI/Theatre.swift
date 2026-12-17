@@ -505,43 +505,7 @@ private struct HomeScreen: View {
         let cardWidth = min(width * 0.72, 310)
         let stageHeight = min(420, max(340, width * 0.98))
         return ZStack(alignment:.bottom) {
-            ScrollView(.horizontal) {
-                LazyHStack(spacing:14) {
-                    ForEach(films) { movie in
-                        heroCard(movie,width:cardWidth,height:stageHeight-28)
-                            .id(movie.id)
-                            .visualEffect { content, proxy in
-                                let frame = proxy.frame(in:.scrollView(axis:.horizontal))
-                                let container = proxy.bounds(of:.scrollView(axis:.horizontal))?.width ?? frame.width * 3
-                                let norm = max(-1,min(1,(frame.midX - container/2) / max(container/2,1) * 1.55))
-                                return content
-                                    .rotation3DEffect(.degrees(Double(norm) * 32),axis:(x:0,y:1,z:0),perspective:0.55)
-                                    .scaleEffect(1 - abs(norm) * 0.17)
-                                    .opacity(Double(1 - abs(norm) * 0.35))
-                                    .brightness(Double(-0.14 * abs(norm)))
-                            }
-                            .accessibilityElement(children:.ignore)
-                            .accessibilityLabel(movie.title)
-                            .accessibilityIdentifier(selection == movie.id ? "heroTouch":"hero-\(movie.id)")
-                            .accessibilityAddTraits(.isButton)
-                            .accessibilityAction { app.show(movie,"hero"+movie.id) }
-                    }
-                }
-                .scrollTargetLayout()
-                .padding(.horizontal,(width-cardWidth)/2)
-                .padding(.bottom,26)
-            }
-            .scrollTargetBehavior(.viewAligned)
-            .scrollPosition(id:$selection)
-            .scrollIndicators(.hidden)
-            .frame(height:stageHeight)
-            .simultaneousGesture(DragGesture(minimumDistance:0).onChanged { _ in
-                touchPaused = true
-                resumeDate = Date().addingTimeInterval(4)
-            }.onEnded { _ in
-                touchPaused = false
-                resumeDate = Date().addingTimeInterval(4)
-            })
+            heroScroll(cardWidth:cardWidth,stageHeight:stageHeight,containerWidth:width)
             Ellipse()
                 .fill(RadialGradient(colors:[.black.opacity(0.55),.clear],center:.center,startRadius:4,endRadius:cardWidth*0.55))
                 .frame(width:cardWidth*1.08,height:34).offset(y:-2).blur(radius:4).allowsHitTesting(false)
@@ -551,6 +515,57 @@ private struct HomeScreen: View {
         .scaleEffect(1 - 0.16 * stage.fold,anchor:.top)
         .opacity(1 - 0.65 * stage.fold)
         .allowsHitTesting(stage.fold < 0.5)
+    }
+
+    private func heroScroll(cardWidth: CGFloat,stageHeight: CGFloat,containerWidth: CGFloat) -> some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing:14) {
+                ForEach(films) { movie in
+                    heroCell(movie,width:cardWidth,height:stageHeight-28)
+                }
+            }
+            .scrollTargetLayout()
+            .padding(.horizontal,(containerWidth-cardWidth)/2)
+            .padding(.bottom,26)
+        }
+        .scrollTargetBehavior(.viewAligned)
+        .scrollPosition(id:$selection)
+        .scrollIndicators(.hidden)
+        .frame(height:stageHeight)
+        .simultaneousGesture(DragGesture(minimumDistance:0).onChanged { _ in
+            touchPaused = true
+            resumeDate = Date().addingTimeInterval(4)
+        }.onEnded { _ in
+            touchPaused = false
+            resumeDate = Date().addingTimeInterval(4)
+        })
+    }
+
+    private func heroCell(_ movie: Movie,width: CGFloat,height: CGFloat) -> some View {
+        let identifier = selection == movie.id ? "heroTouch":"hero-\(movie.id)"
+        return heroCard(movie,width:width,height:height)
+            .id(movie.id)
+            .visualEffect { content, proxy in
+                let frame = proxy.frame(in:.scrollView(axis:.horizontal))
+                let container = proxy.bounds(of:.scrollView(axis:.horizontal))?.width ?? frame.width * 3
+                let half = max(container / 2,1)
+                let raw = (frame.midX - container/2) / half
+                let norm = max(-1,min(1,raw * 1.55))
+                let angle = Double(norm) * 32
+                let scale = 1 - abs(norm) * 0.17
+                let alpha = Double(1 - abs(norm) * 0.35)
+                let dim = Double(-0.14 * abs(norm))
+                return content
+                    .rotation3DEffect(.degrees(angle),axis:(x:0,y:1,z:0),perspective:0.55)
+                    .scaleEffect(scale)
+                    .opacity(alpha)
+                    .brightness(dim)
+            }
+            .accessibilityElement(children:.ignore)
+            .accessibilityLabel(movie.title)
+            .accessibilityIdentifier(identifier)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { app.show(movie,"hero"+movie.id) }
     }
 
     private func heroCard(_ movie: Movie,_ width: CGFloat,_ height: CGFloat) -> some View {
