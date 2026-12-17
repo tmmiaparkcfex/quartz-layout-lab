@@ -17,11 +17,16 @@ import UIKit
     private static var mask = UIInterfaceOrientationMask.portrait
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask { Self.mask }
     static func movie(_ enabled: Bool) {
-        mask = enabled ? .landscape : .portrait
-        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-            .first(where: { $0.activationState == .foregroundActive }) else { return }
-        scene.keyWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations:mask))
+        let next: UIInterfaceOrientationMask = enabled ? .landscape : .portrait
+        mask = next
+        // 同时触发 UIKit 旋转与场景几何更新：SwiftUI 的 onChange 在某些
+        // 播放入口（miniPlay / 剧集续播）上可能晚于 PlayerScreen 出现。
+        UIViewController.attemptRotationToDeviceOrientation()
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        for scene in scenes {
+            scene.keyWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations:next))
+        }
     }
 }
 
@@ -68,7 +73,9 @@ struct FocusCard {
     @Published var detail: FocusCard?
     @Published var preview: FocusCard?
     @Published var expanded: Shelf?
-    @Published var playing: Selection?
+    @Published var playing: Selection? {
+        didSet { Orientation.movie(playing != nil) }
+    }
     @Published var pill: String?
     @Published var working = false
     @Published var reclaimed: Int64 = 0
