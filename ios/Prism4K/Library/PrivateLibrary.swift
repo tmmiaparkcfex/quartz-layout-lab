@@ -29,7 +29,6 @@ struct Connection: Codable, Identifiable {
     var requiredDrives: [Drive]?
     var require4K: Bool?
     var enrich: Bool?
-    var sync: Bool?
     var label: String { personal?.name ?? (pan ? "115 网盘" : kind.rawValue) }
     var headers: [String:String] {
         switch kind {

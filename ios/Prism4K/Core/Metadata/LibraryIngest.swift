@@ -46,10 +46,6 @@ struct LibraryIngest {
             var m = value
             m.localID = original.id
             m.best_spec = original.best_spec
-            m.has_magnet = original.has_magnet
-            m.has_magnet_fallback = original.has_magnet_fallback
-            m.magnet_seeders = original.magnet_seeders
-            m.alive_4k_count = original.alive_4k_count
             m.poster_url = m.poster_url ?? original.poster_url
             if m.media_type == "tv" {
                 let s = original.fileSeason ?? media.season ?? 1

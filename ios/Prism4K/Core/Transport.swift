@@ -101,7 +101,7 @@ struct Transport {
             guard let url = parts.url, Endpoint.valid(url) else { throw PrismError.denied }
             var req = URLRequest(url:url,timeoutInterval:6)
             req.mainDocumentURL = url
-            req.setValue("Prism4K/3.2 (iPhone; iOS) URLSession",forHTTPHeaderField:"User-Agent")
+            req.setValue("Prism4K/3.4 (iPhone; iOS) URLSession",forHTTPHeaderField:"User-Agent")
             req.setValue("https://www.bilibili.com/",forHTTPHeaderField:"Referer")
             let op = Transfer(5_242_880,range:false)
             let task = session.dataTask(with:req)

@@ -12,7 +12,6 @@ struct AddSource: View {
     @State private var folder = false
     @State private var require4K = false
     @State private var enrich = true
-    @State private var sync = false
     var body: some View {
         ZStack(alignment:.bottom) {
             Color(rgb:0x040508).opacity(0.30).ignoresSafeArea().onTapGesture { close() }
@@ -29,8 +28,11 @@ struct AddSource: View {
                         Button { folder = false; picking = true } label: { Label("从「文件」选片",systemImage:"film").cta() }
                         Button { folder = true; picking = true } label: { Label("打开目录",systemImage:"folder").padding().bubble() }
                         if Pan115Provider().bound {
-                            TextField("115 目录 ID · 留空为根目录",text:$entry.address).keyboardType(.numberPad).padding().pane(16)
-                            Button("直连 115 原目录") { entry.pan = true; connect(entry) }.padding().bubble()
+                            Button("导入 115 根目录") {
+                                entry.pan = true
+                                entry.address = ""
+                                connect(entry)
+                            }.padding().bubble()
                         }
                         driveLink
                     } else { fields(kind) }
@@ -83,12 +85,9 @@ struct AddSource: View {
                 .lineLimit(2...4).padding(12).pane(16).textInputAutocapitalization(.never).autocorrectionDisabled()
             Text("苹果 CMS · T4 HTTP · M3U · JSON。不执行安卓 JAR。仅添加信任的订阅，HTTP 明文可能被篡改。").font(.caption).foregroundStyle(Ink.secondary)
             CrystalToggle("仅保留 4K 片源",isOn:$require4K).accessibilityIdentifier("filter4K")
-            CrystalToggle("使用 TMDB 海报与双语字幕",isOn:$enrich)
-            CrystalToggle("同步到影片服务",isOn:$sync)
-            Text(sync ? "仅同步不含查询参数的外部链接和片名。" : "按来源标注筛选；实际规格以播放时为准。")
-                .font(.caption).foregroundStyle(Ink.secondary)
+            CrystalToggle("使用 TMDB 海报与在线字幕",isOn:$enrich)
             Button {
-                entry.require4K = require4K; entry.enrich = enrich; entry.sync = sync
+                entry.require4K = require4K; entry.enrich = enrich
                 connect(entry)
             } label: { Text("导入订阅源").cta() }.disabled(entry.address.isEmpty).accessibilityIdentifier("importSubscription")
         }
@@ -119,15 +118,11 @@ struct AddSource: View {
     func close() { task?.cancel(); withAnimation(Motion.stage) { app.adding = false } }
 }
 
-struct AdvancedServices: View {
+struct MoreSettings: View {
     @EnvironmentObject var app: Cinema
     @AppStorage("intro") private var intro = false
-    @AppStorage("subtitle") private var language = "zh,chi,zho"
-    @AppStorage("magnet") private var magnet = true
-    @State private var endpoint = ""
-    @State private var server = ""
-    @State private var magnetStatus = ""
-    @State private var check = UUID()
+    @AppStorage("subtitle") private var language = SubtitleLanguage.chinese.rawValue
+    @State private var expanded = false
     @State private var custom = ""
     var body: some View {
         ZStack(alignment:.bottom) {
@@ -136,7 +131,7 @@ struct AdvancedServices: View {
                 VStack(spacing:10) {
                     Capsule().fill(Ink.secondary).frame(width:44,height:4)
                     HStack {
-                        Text("高级与网络服务").font(Ink.section)
+                        Text("更多设置").font(Ink.section)
                         Spacer()
                         Button(action:close) { Image(systemName:"xmark").iconButton(38) }
                             .accessibilityIdentifier("advancedClose")
@@ -146,15 +141,8 @@ struct AdvancedServices: View {
                 })
                 ScrollView {
                     VStack(alignment:.leading,spacing:16) {
-                        service
-                        VStack(alignment:.leading,spacing:12) {
-                            Text("弹幕与字幕").font(Ink.section)
-                            TextField("danmu_api / 弹弹play v2 根地址",text:$custom).keyboardType(.URL).padding(12).aurora(Ink.cyan.opacity(0.4),14)
-                            Text("优先使用本机缓存。自定义服务会收到片名和集数，地址仅存本机钥匙串。优酷、芒果需聚合源提供。")
-                                .font(.caption).foregroundStyle(Ink.secondary)
-                            Button("保存弹幕服务") { save() }.padding(10).bubble()
-                        }.padding(16).aurora(Ink.violet.opacity(0.52))
                         playback
+                        commentSource
                         credits
                     }.padding(.bottom,24).font(Ink.card)
                 }.scrollDismissesKeyboard(.interactively)
@@ -162,86 +150,65 @@ struct AdvancedServices: View {
                 .pane(30,heavy:true).iridescent(30).padding(12)
         }.keyboardHost().accessibilityAddTraits(.isModal)
             .autocorrectionDisabled().textInputAutocapitalization(.never).tint(Ink.cyan)
-            .onAppear {
-                custom = Vault.read(String.self,"danmu") ?? ""
-                endpoint = app.api.base
-                server = UserDefaults.standard.string(forKey:"torrServer") ?? ""
-            }
     }
-    private func close() { CinemaKeyboard.dismiss(); withAnimation(Motion.stage) { app.showService = false } }
+    private func close() { CinemaKeyboard.dismiss(); withAnimation(Motion.stage) { app.showSettings = false } }
     private func save() {
-        guard custom.isEmpty || (try? PrismAPI(base:custom).request("api/v2")) != nil else {
-            app.notice("请填写 HTTPS 或局域网根地址"); return
+        CinemaKeyboard.dismiss()
+        let value = custom.trimmingCharacters(in:.whitespacesAndNewlines)
+        if !value.isEmpty {
+            guard let url = BuiltInTVBoxImporter.webURL(value), url.query == nil else {
+                app.notice("请填写 HTTPS 或局域网根地址"); return
+            }
         }
         do {
-            try Vault.store(custom,"danmu")
-            app.notice("服务设置已保存")
-            Task { await app.refresh(); await app.refreshLibraries() }
+            try Vault.store(value,"danmu")
+            withAnimation(Motion.pop) { expanded = false }
+            app.notice("弹幕源设置已保存")
         } catch { app.notice("钥匙串写入失败") }
+    }
+    private var playback: some View {
+        VStack(alignment:.leading,spacing:14) {
+            Text("播放与字幕").font(Ink.section)
+            CrystalToggle("默认跳过片头",isOn:$intro)
+            Text("字幕语言").font(.subheadline).foregroundStyle(Ink.secondary)
+            Switcher(choices:SubtitleLanguage.allCases.map(\.title),index:Binding(
+                get:{ SubtitleLanguage.allCases.firstIndex { $0.rawValue == language } ?? 0 },
+                set:{ language = SubtitleLanguage.allCases[$0].rawValue }
+            ))
+        }.padding(16).aurora(Ink.cyan.opacity(0.5))
+    }
+    private var commentSource: some View {
+        VStack(alignment:.leading,spacing:10) {
+            Button {
+                CinemaKeyboard.dismiss()
+                if !expanded { custom = Vault.read(String.self,"danmu") ?? "" }
+                withAnimation(Motion.pop) { expanded.toggle() }
+            } label: {
+                HStack(spacing:6) {
+                    Text("自定义弹幕源（优酷/芒果扩展）").lineLimit(1).minimumScaleFactor(0.75)
+                    Spacer(minLength:0)
+                    Image(systemName:"chevron.right").foregroundStyle(Ink.violet)
+                        .rotationEffect(.degrees(expanded ? 90:0))
+                }.frame(minHeight:44).contentShape(Rectangle())
+            }.accessibilityIdentifier("expandDanmu")
+            if expanded {
+                TextField("danmu_api / 弹弹play v2 根地址",text:$custom).keyboardType(.URL)
+                    .padding(12).pane(14).accessibilityIdentifier("danmuInput")
+                Text("仅向信任的扩展发送片名和集数。地址保存在本机钥匙串，留空保存可关闭扩展。")
+                    .font(.caption).foregroundStyle(Ink.secondary)
+                Button("保存弹幕源") { save() }.padding(10).bubble().accessibilityIdentifier("saveDanmu")
+            }
+        }.padding(.horizontal,16).padding(.vertical,8).aurora(Ink.violet.opacity(0.52))
     }
     private var credits: some View {
         VStack(alignment:.leading,spacing:10) {
-            Text("关于 Prism · 3.3").font(Ink.section)
+            Text("关于 Prism · 3.4").font(Ink.section).foregroundStyle(.white)
             // Original, unaltered blue_short from https://www.themoviedb.org/about/logos-attribution
             Image("TMDBMark").renderingMode(.original).resizable().scaledToFit().frame(width:108)
                 .accessibilityLabel("TMDB")
-            Text("离线精选使用 AI 创作的插画，非官方海报。评分为 TMDB 快照，片单不代表已取得播放来源。")
+            Text("离线插画由 AI 创作，评分来自 TMDB 快照。")
             Text("This product uses the TMDB API but is not endorsed or certified by TMDB.")
         }.font(.caption).foregroundStyle(Ink.secondary).padding(16).aurora(Ink.cyan.opacity(0.35))
-    }
-    private var playback: some View {
-        VStack(spacing:16) {
-            CrystalToggle("默认跳过片头",isOn:$intro)
-            HStack {
-                Text("字幕偏好")
-                Spacer()
-                TextField("语言代码",text:$language).multilineTextAlignment(.trailing).frame(width:140)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-            }
-            CrystalToggle("磁力流式兜底",isOn:$magnet)
-            if magnet {
-                TextField("TorrServer · 留空使用影片中控",text:$server)
-                    .keyboardType(.URL).autocorrectionDisabled().textInputAutocapitalization(.never)
-                    .padding(12).pane(14)
-                Text("仅用于获授权内容。仅填可信局域网根地址，例如 http://192.168.1.5:8090，不含账号或密码。")
-                    .font(.caption).foregroundStyle(Ink.secondary)
-                HStack {
-                    Text(magnetStatus).font(.caption).foregroundStyle(Ink.secondary)
-                    Spacer()
-                    Button("保存并检测") {
-                        let value = server.trimmingCharacters(in:.whitespacesAndNewlines)
-                        guard value.isEmpty || (try? MagnetBridge.localRoot(value)) != nil else {
-                            app.notice("请输入受信任的本机或局域网根地址"); return
-                        }
-                        UserDefaults.standard.set(value,forKey:"torrServer")
-                        check = UUID()
-                    }.padding(10).bubble()
-                }.task(id:check) {
-                    magnetStatus = "检测中…"
-                    let bridge = MagnetBridge(api:app.api,torrServer:UserDefaults.standard.string(forKey:"torrServer") ?? "")
-                    do {
-                        let status = try await bridge.health()
-                        if !Task.isCancelled { magnetStatus = status }
-                    } catch {
-                        if !Task.isCancelled { magnetStatus = "引擎未配置或不可达" }
-                    }
-                }
-            }
-        }.padding(16).aurora(Ink.cyan.opacity(0.5))
-    }
-    private var service: some View {
-        VStack(alignment:.leading,spacing:12) {
-            Text("影片服务").font(Ink.section)
-            Text("例如 http://192.168.x.x:8000/api/v1").font(.caption).foregroundStyle(Ink.secondary)
-            TextField("HTTPS 或局域网 HTTP · 含 /api/v1",text:$endpoint).padding(12).pane(16)
-                .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-            Button("保存并刷新") {
-                guard (try? PrismAPI(base:endpoint).request("home")) != nil else { app.notice("请输入 HTTPS 服务或可信本机/局域网地址"); return }
-                UserDefaults.standard.set(endpoint,forKey:"service")
-                check = UUID()
-                Task { await app.refresh(); app.notice(app.offline ? "暂未连接影片服务":"片库已同步") }
-            }.padding(12).bubble()
-        }.padding(16).aurora(Ink.cyan.opacity(0.5)).id("service")
     }
 }
 

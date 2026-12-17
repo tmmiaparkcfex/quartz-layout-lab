@@ -1,7 +1,6 @@
 import Foundation
 
 struct BuiltInDanmakuEngine {
-    var api: PrismAPI?
     var custom: String = ""
     var http = EngineHTTP()
     var cache = EngineCache()
@@ -11,16 +10,9 @@ struct BuiltInDanmakuEngine {
     }
     func prepare(_ media: MediaKey,refresh: Bool = false,
                  opening: (([Comment]) async -> Void)? = nil) async -> CommentTimeline {
-        let path = "Danmaku/v2-"+media.slot+".json"
+        let path = "Danmaku/v3-"+custom.fingerprint+"-"+media.slot+".json"
         if !refresh, let saved: CommentTimeline = cache.load(path), !saved.rows.isEmpty { return saved }
         guard !Task.isCancelled else { return CommentTimeline() }
-        if let api, let req = try? api.request("danmaku/comments",query:media.query.map { URLQueryItem(name:$0.key,value:$0.value) } +
-            [URLQueryItem(name:"refresh",value:refresh ? "true":"false")]),
-           let bytes = try? await http.transport.data(req,limit:12_582_912),
-           let obj = try? JSONSerialization.jsonObject(with:bytes) as? ObjectMap, obj["is_live"] as? Bool == true {
-            let result = CommentTimeline(rows:CommentTimeline.balanced(Comment.aggregated(obj)))
-            if !result.rows.isEmpty && !Task.isCancelled { cache.save(result,path); return result }
-        }
         async let b = try? bilibili(media)
         async let q = try? tencent(media)
         async let i = try? iqiyi(media)

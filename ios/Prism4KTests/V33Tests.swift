@@ -205,7 +205,7 @@ final class V33Tests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let cache = EngineCache(root:root)
-        let disk = HomeSnapshot(cache:cache,service:"test")
+        let disk = HomeSnapshot(cache:cache,namespace:"test")
         let feed = HomeFeed(seed:BuiltInSeedCatalog.home)
         let seed = BuiltInSeedCatalog.films
         XCTAssertEqual(Set(seed.map(\.id)).count,12)
@@ -238,7 +238,7 @@ final class V33Tests: XCTestCase {
             return Stub(#"{"subjects":[{"title":"Test","rate":"8.8","id":"157336","cover":"https://img9.doubanio.com/view/photo/x.jpg"},{"title":"skip","id":"3","cover":"https://evil.invalid/view/photo/x.jpg"}]}"#)
         }
         let source = PublicDiscovery(http:http)
-        await feed.refresh(disk,server:{ nil },collection:{ _ in nil },discovery:{ await source.hot($0) }) { home,_ in
+        await feed.refresh(disk,collection:{ _ in nil },discovery:{ await source.hot($0) }) { home,_ in
             XCTAssertFalse(home.shelves.isEmpty)
         }
         let fresh = try XCTUnwrap(disk.read())
@@ -249,9 +249,9 @@ final class V33Tests: XCTestCase {
         XCTAssertEqual(movie.rating,8.8)
         XCTAssertTrue(fresh.shelves.flatMap(\.items).contains { $0.id == "douban-tv-157336" })
         XCTAssertTrue(fresh.shelves.flatMap(\.items).contains { $0.poster_url == "prism-art-0" })
-        await fails { try await service.detail(movie) }
-        await fails { try await service.resolve(ResolveRequest(item:Selection(movie:movie),providers:[])) }
-        await feed.refresh(disk,server:{ nil },collection:{ _ in nil }) { home,_ in
+        XCTAssertNil(movie.localID)
+        XCTAssertNil(movie.best_spec)
+        await feed.refresh(disk,collection:{ _ in nil }) { home,_ in
             XCTAssertEqual(home.hero_banners.first?.id,movie.id)
         }
     }

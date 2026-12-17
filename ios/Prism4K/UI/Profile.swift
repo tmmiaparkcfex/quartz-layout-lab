@@ -23,10 +23,10 @@ struct Profile: View {
                 HStack {
                     Text("播放偏好").font(Ink.section)
                     Spacer()
-                    Button { withAnimation(Motion.stage) { app.showService = true } } label: {
+                    Button { withAnimation(Motion.stage) { app.showSettings = true } } label: {
                         HStack(spacing:6) {
                             Image(systemName:"slider.horizontal.3").foregroundStyle(Ink.cyan)
-                            Text("高级与网络服务")
+                            Text("更多设置")
                             Image(systemName:"chevron.right").font(.caption2)
                         }.font(.caption.bold()).padding(.horizontal,12).frame(height:32)
                             .aurora(Ink.cyan.opacity(0.68),16).frame(minHeight:44).contentShape(Rectangle())
@@ -57,7 +57,11 @@ struct Profile: View {
                 Divider().frame(height:30)
                 number("\(app.favorites.count)","我的收藏")
                 Divider().frame(height:30)
-                number(app.reclaimed == 0 ? "0 B":ByteCountFormatter.string(fromByteCount:app.reclaimed,countStyle:.file),"已释放缓存")
+                if app.driveShelf.displaysReclaimed(app.reclaimed) {
+                    number(ByteCountFormatter.string(fromByteCount:app.reclaimed,countStyle:.file),"已释放缓存")
+                } else {
+                    number("\(app.wall.count)","片库影片")
+                }
             }
         }.padding(16).background {
             ZStack {

@@ -193,7 +193,7 @@ struct BindCard: View {
     @ViewBuilder private func folders(_ drive: Drive) -> some View {
         Label("已授权 · 个人文件",systemImage:"checkmark.seal.fill").foregroundStyle(Ink.green)
         if drive == .pan115 && Pan115Provider().bound {
-            Text("原有 115 连接仍可用。请从「添加来源 → 本地 / 个人网盘」选择目录。").font(.callout)
+            Text("原有 115 连接仍可用。请从「添加来源 → 本地 / 个人网盘」导入根目录。").font(.callout)
         } else {
             if loaded {
                 HStack {
@@ -253,7 +253,7 @@ struct BindCard: View {
     }
     private func close() {
         stop()
-        withAnimation(Motion.stage) { app.pending = nil; app.binding = false; app.drives = Drives.bound }
+        withAnimation(Motion.stage) { app.binding = false; app.drives = Drives.bound }
     }
     private func login(_ drive: Drive) {
         stop()
@@ -279,7 +279,6 @@ struct BindCard: View {
                         secret = ""
                         app.drives = Drives.bound
                         Motion.celebrate.fire()
-                        app.pending = nil
                         message = "请选择目录导入个人影片"
                     } catch { message = "授权未保存，请重试" }
                     return

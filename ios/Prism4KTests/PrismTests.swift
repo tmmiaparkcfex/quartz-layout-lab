@@ -2,7 +2,6 @@ import XCTest
 @testable import Prism4K
 
 final class PrismTests: XCTestCase {
-    private let api = PrismAPI(base:"https://unit.invalid/api/v1")
     func testHomeAndDetail() throws {
         let json = #"""
         {"hero_banners":[{"tmdb_id":693134,"media_type":"movie","title":"沙丘2","best_spec":{"width":3840,"height":1608,"codec":"HEVC 10bit","bitrate_mbps":32.6,"fps":23.976,"has_zh_sub":true}}],
@@ -16,74 +15,64 @@ final class PrismTests: XCTestCase {
         XCTAssertEqual(item.episode?.intro_end_sec,45)
         XCTAssertEqual(item.next?.episode?.number,2)
         XCTAssertNil(item.next?.next)
-        XCTAssertEqual(try api.request("media/tv/20").url?.path,"/api/v1/media/tv/20")
-        XCTAssertEqual(try api.request("home").url?.path,"/api/v1/home")
+        XCTAssertNil(m.best_spec)
     }
 
-    func testResolvePrivacy() throws {
-        let m = Movie(tmdb_id:8,media_type:"movie",title:"private title")
-        let request = ResolveRequest(item:Selection(movie:m),providers:[.mobile_cloud,.pan115],exclude:["old"])
-        let encoded = try JSONEncoder().encode(request)
-        let r = try api.request("play/resolve",body:encoded)
-        XCTAssertEqual(r.httpMethod,"POST")
-        XCTAssertNil(r.value(forHTTPHeaderField:"Authorization"))
-        let object = try XCTUnwrap(JSONSerialization.jsonObject(with:encoded) as? [String:Any])
-        XCTAssertEqual(Set(object.keys),["tmdb_id","media_type","season","episode","user_providers","prefer_remux","exclude_source_ids"])
-        XCTAssertTrue(object["season"] is NSNull)
-        XCTAssertTrue(object["episode"] is NSNull)
-        XCTAssertEqual(object["exclude_source_ids"] as? [String],["old"])
-        let providers = try XCTUnwrap(object["user_providers"] as? [[String:Any]])
-        XCTAssertEqual(Set(providers[0].keys),["provider","is_vip"])
-        XCTAssertEqual(providers[1]["provider"] as? String,"pan115")
-        XCTAssertEqual(providers[0]["is_vip"] as? Bool,false)
-        XCTAssertFalse(String(decoding:encoded,as:UTF8.self).contains(m.title))
+    func testRemoteMetadataCannotSetPlayableIdentity() throws {
+        let data = Data(#"{"tmdb_id":1,"media_type":"movie","title":"A","localID":"private","alive_4k_count":0,"has_magnet":true}"#.utf8)
+        let m = try JSONDecoder().decode(Movie.self,from:data)
+        XCTAssertNil(m.localID)
+        XCTAssertTrue(m.eligible)
+        XCTAssertNil(m.best_spec)
+        let encoded = String(decoding:try JSONEncoder().encode(m),as:UTF8.self)
+        XCTAssertFalse(encoded.contains("private"))
+        XCTAssertFalse(encoded.contains("has_magnet"))
     }
 
-    func testSearchAndReport() throws {
+    func testNativeSearchOnly() async throws {
         let q = "HDR10+ & 沙丘"
-        let url = try XCTUnwrap(try api.request("search",query:[URLQueryItem(name:"q",value:q)]).url)
-        XCTAssertTrue(url.absoluteString.contains("%2B"))
-        XCTAssertEqual(URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first?.value,q)
-        for event in [Report.Event.play_ok,.stalled_fallback,.share_dead] {
-            let bytes = try JSONEncoder().encode(Report(source_id:"a",event:event,latency_ms:317))
-            let obj = try XCTUnwrap(JSONSerialization.jsonObject(with:bytes) as? [String:Any])
-            XCTAssertEqual(Set(obj.keys),["source_id","event","latency_ms"])
-            XCTAssertEqual(obj["event"] as? String,event.rawValue)
+        defer { MockHTTP.reply = { _ in throw PrismError.denied } }
+        MockHTTP.reply = { r in
+            let url = try XCTUnwrap(r.url)
+            XCTAssertEqual(url.host,"api.themoviedb.org")
+            XCTAssertEqual(url.path,"/3/search/multi")
+            XCTAssertEqual(r.httpMethod,"GET")
+            XCTAssertNil(r.value(forHTTPHeaderField:"Authorization"))
+            XCTAssertTrue(url.absoluteString.contains("%2B"))
+            let items = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems
+            XCTAssertEqual(items?.first { $0.name == "query" }?.value,q)
+            return Stub(#"{"results":[{"id":1,"media_type":"movie","title":"Test"}]}"#)
         }
-        XCTAssertThrowsError(try PrismAPI(base:"http://example.com/api/v1").request("home"))
-        XCTAssertThrowsError(try PrismAPI(base:"https://user:secret@example.com/api/v1").request("home"))
+        let rows = try await BuiltInTMDBScraper(key:"fixture",http:EngineHTTP(transport:mock)).search(q)
+        XCTAssertEqual(rows.first?.displaySource,"TMDB 资料")
+        XCTAssertNil(rows.first?.best_spec)
     }
-    func testNoDeadShelf() {
-        var m = Movie(tmdb_id:1,media_type:"movie",title:"A",alive_4k_count:0)
-        XCTAssertFalse(m.eligible)
-        m.has_magnet_fallback = true
-        XCTAssertTrue(m.eligible)
-        m.magnet_seeders = 9
-        XCTAssertFalse(m.eligible)
-        m.magnet_seeders = 10
-        XCTAssertTrue(m.eligible)
+    func testOnlyValidMetadata() {
+        XCTAssertFalse(Movie(tmdb_id:0,media_type:"movie",title:"A").eligible)
+        XCTAssertFalse(Movie(tmdb_id:9,media_type:"episode",title:"A").eligible)
+        XCTAssertTrue(Movie(tmdb_id:1,media_type:"movie",title:"A").eligible)
+        XCTAssertTrue(Movie(tmdb_id:0,media_type:"tv",title:"A",doubanID:3).eligible)
     }
 
     func testSmartQueue() throws {
         let data = Data(#"""
-        {"playback_session_id":"1","candidates":[
-        {"source_id":"M","provider":"magnet","magnet_uri":"magnet:?xt=urn:btih:abc","seeders":11,"spec":{"width":3840,"height":1600,"codec":"av1","bitrate_mbps":8}},
+        [
+        {"source_id":"M","provider":"magnet","share_url":"https://unit.invalid/3","spec":{"width":3840,"height":1600,"codec":"av1","bitrate_mbps":8}},
         {"source_id":"A","provider":"quark","share_url":"https://unit.invalid/1","spec":{"width":3800,"codec":"hevc","bitrate_mbps":9}},
-        {"source_id":"B","provider":"mobile_cloud","share_url":"https://unit.invalid/2","spec":{"height":2100,"codec":"h264","bitrate_mbps":14}}]}
+        {"source_id":"B","provider":"mobile_cloud","share_url":"https://unit.invalid/2","spec":{"height":2100,"codec":"h264","bitrate_mbps":14}}]
         """#.utf8)
-        let rows = try JSONDecoder().decode(Resolution.self,from:data).candidates
+        let rows = try JSONDecoder().decode([Candidate].self,from:data)
         var bad = rows[1]
         bad.status = "dead"
-        var low = rows[0]
-        low.seeders = 9
-        var queue = BackupQueue(rows + [rows[1]],bound:[.quark,.mobile_cloud],magnet:true)
+        var low = rows[1]
+        low.spec?.width = 1280
+        var queue = BackupQueue(rows + [rows[1]],bound:[.quark,.mobile_cloud,.magnet])
         XCTAssertEqual(queue.pop()?.source_id,"A")
         XCTAssertEqual(queue.pop()?.source_id,"B")
-        XCTAssertEqual(queue.pop()?.source_id,"M")
         XCTAssertNil(queue.pop())
-        XCTAssertEqual(queue.tried,["A","B","M"])
-        XCTAssertTrue(BackupQueue([bad,low],bound:[.quark],magnet:true).remaining.isEmpty)
-        XCTAssertTrue(BackupQueue(rows,bound:[.quark],magnet:false,exclude:["A"]).remaining.isEmpty)
+        XCTAssertEqual(queue.tried,["A","B"])
+        XCTAssertTrue(BackupQueue([bad,low],bound:[.quark]).remaining.isEmpty)
+        XCTAssertTrue(BackupQueue(rows,bound:[.quark],exclude:["A"]).remaining.isEmpty)
         XCTAssertFalse(Probe(width:3840,bitrate_mbps:13.99,codec:"AVC").verified)
         XCTAssertFalse(Probe(width:1920,height:1080,bitrate_mbps:60,codec:"HEVC").verified)
     }

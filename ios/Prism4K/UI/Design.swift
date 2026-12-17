@@ -268,7 +268,8 @@ struct Artwork: View {
                 image = pic
                 return
             }
-            guard let url = URL(string:link), url.scheme == "https" || URL(string:app.api.base)?.sameOrigin(url) == true else { return }
+            guard let url = URL(string:link), Endpoint.valid(url), url.scheme == "https",
+                  app.library[movie.id] != nil || url.host == "image.tmdb.org" || PublicDiscovery.cover(url) else { return }
             var headers = [String:String]()
             if let entry = app.library[movie.id], link == entry.movie.poster_url { headers = entry.artHeaders }
             guard let pic = try? await ArtworkCache.shared.fetch(url,headers,key,wide ? 1600:1000), !Task.isCancelled else { return }
@@ -291,7 +292,7 @@ struct Switcher: View {
                     Text(choices[i]).font(.system(size:12,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.7)
                         .frame(maxWidth:.infinity).frame(height:30)
                         .background { if i == index { Capsule().fill(.white.opacity(0.14)).matchedGeometryEffect(id:"selected",in:ns) } }
-                }
+                }.accessibilityValue(i == index ? "已选":"未选")
             }
         }.padding(3).bubble()
     }
@@ -375,7 +376,7 @@ struct TitleLogo: View {
             else { Text(movie.title).font(Ink.hero).lineLimit(2).minimumScaleFactor(0.65) }
         }.shadow(radius:10).task(id:movie.logo_url) {
             logo = nil
-            guard let raw = movie.logo_url,let url = URL(string:raw),url.scheme == "https" else { return }
+            guard let raw = movie.logo_url,let url = URL(string:raw),Endpoint.valid(url),url.scheme == "https",url.host == "image.tmdb.org" else { return }
             let result = try? await ArtworkCache.shared.fetch(url,[:],raw,660)
             if !Task.isCancelled { logo = result }
         }

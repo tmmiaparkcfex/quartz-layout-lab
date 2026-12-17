@@ -50,14 +50,7 @@ final class MockHTTP: URLProtocol, @unchecked Sendable {
 }
 
 let mock = Transport(protocols:[MockHTTP.self])
-let service = PrismAPI(base:"https://library.invalid/api/v1")
-private let testHash = String(repeating:"ab",count:20)
-private let magnetRow = Candidate(source_id:"self",provider:.magnet,file_hint:"home.mkv",
-                                  magnet_uri:"magnet:?xt=urn:btih:"+testHash,seeders:12)
 private let movie = Selection(movie:Movie(tmdb_id:42,media_type:"movie",title:"Test + 家庭"))
-private let sub = CloudSubtitle(subtitle_id:"sub_t",title:"../injection.ass",language:"zh",format:"ass",
-                                provider:"test",download_url:"/api/v1/subtitles/sub_t/download",is_bilingual:true)
-
 func fails<T>(_ block: () async throws -> T, file: StaticString = #filePath, line: UInt = #line) async {
     do { _ = try await block(); XCTFail("expected rejection",file:file,line:line) } catch {}
 }
@@ -65,6 +58,7 @@ func fails<T>(_ block: () async throws -> T, file: StaticString = #filePath, lin
 final class Stage3Tests: XCTestCase {
     override func tearDown() {
         MockHTTP.reply = { _ in throw PrismError.denied }
+        try? FileManager.default.removeItem(at:cache.root)
         super.tearDown()
     }
     func testRangeCredentialsAndBounce() async throws {
@@ -138,19 +132,13 @@ final class Stage3Tests: XCTestCase {
         let result = try await RangedHTTP.read(ticket,0..<1,transport:mock)
         XCTAssertEqual(result.1,4)
     }
-    func testExplicitLANOnly() async throws {
-        for bad in ["http://192.168.1.8.example.com","http://192.168.1.257","http://172.32.0.1","http://127.0.0.2",
-                    "http://u:p@127.0.0.1","http://8.8.8.8","http://localhost?token=private"] {
-            XCTAssertThrowsError(try MagnetBridge.localRoot(bad))
+    func testDirectTicketRejectsAllCleartextIncludingLAN() async throws {
+        MockHTTP.reply = { _ in XCTFail("Forbidden request"); return Stub() }
+        for endpoint in ["http://192.168.1.8.example.com","http://192.168.1.8","http://localhost","http://127.0.0.1",
+                         "http://u:p@127.0.0.1","http://8.8.8.8","http://localhost?token=private"] {
+            let ticket = DirectStreamTicket(url:try XCTUnwrap(URL(string:endpoint)))
+            await fails { try await RangedHTTP.read(ticket,0..<1,transport:mock) }
         }
-        let root = try MagnetBridge.localRoot("http://192.168.0.2:8090")
-        let stream = root.appendingPathComponent("stream")
-        MockHTTP.reply = { _ in Stub("a",code:206,["Content-Range":"bytes 0-0/2"]) }
-        for origin in [nil,URL(string:"http://192.168.0.2:8091"),URL(string:"http://localhost")] {
-            await fails { try await RangedHTTP.read(DirectStreamTicket(url:stream,trustedBridge:origin),0..<1,transport:mock) }
-        }
-        let result = try await RangedHTTP.read(DirectStreamTicket(url:stream,trustedBridge:root),0..<1,transport:mock)
-        XCTAssertEqual(result.1,2)
     }
     func testCursorPrefetchSeekAndCancel() throws {
         let length = BlockFile.length
@@ -196,115 +184,83 @@ final class Stage3Tests: XCTestCase {
         XCTAssertEqual(returned.wait(timeout:.now()+3),.success)
     }
 
-    func testMockAndUnconfiguredHealthAreNotRealReady() async throws {
-        let bridge = MagnetBridge(api:service,transport:mock)
-        MockHTTP.reply = { _ in Stub(#"{"ready":true,"engine":"torrserver","hint":"模拟 TorrServer 引擎（测试注入）已就绪"}"#) }
-        let status = try await bridge.health()
-        XCTAssertTrue(status.contains("测试"))
-        MockHTTP.reply = { _ in Stub(#"{"ready":false,"engine":"unconfigured","active_sessions":0}"#) }
-        await fails { try await bridge.health() }
-    }
-    func testMagnetLifecycleAndRange() async throws {
-        let bridge = MagnetBridge(api:PrismAPI(base:"http://127.0.0.1:8000/api/v1"),transport:mock)
-        var methods = [String]()
-        MockHTTP.reply = { request in
-            let u = try XCTUnwrap(request.url)
-            methods.append(request.httpMethod ?? "")
-            XCTAssertNil(request.value(forHTTPHeaderField:"Authorization"))
-            switch request.httpMethod {
-            case "POST":
-                XCTAssertEqual(u.path,"/api/v1/magnet/sessions")
-                let json = try XCTUnwrap(try JSONSerialization.jsonObject(with:request.requestBytes()) as? [String:Any])
-                XCTAssertEqual(json["magnet_uri"] as? String,magnetRow.magnet_uri)
-                XCTAssertTrue(json["preferred_index"] is NSNull)
-                XCTAssertEqual(json["file_hint"] as? String,"home.mkv")
-                return Stub(#"{"session_id":"mag_me","stream_url":"/api/v1/magnet/sessions/mag_me/stream","ready":true,"file_size_bytes":42}"#)
-            case "DELETE":
-                XCTAssertEqual(u.path,"/api/v1/magnet/sessions/mag_me")
-                return Stub("{}")
-            default:
-                if u.path.hasSuffix("/health") { return Stub(#"{"ready":true,"engine":"libtorrent"}"#) }
-                XCTAssertEqual(u.path,"/api/v1/magnet/sessions/mag_me/stream")
-                return Stub("a",code:206,["Content-Range":"bytes 0-0/42"])
-            }
+    func testSubtitlePreferenceMappingAndPersistence() throws {
+        let suit = UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName:suit))
+        defer { prefs.removePersistentDomain(forName:suit) }
+        XCTAssertEqual(SubtitleLanguage.allCases.map(\.title),["中文优先","双语","英文"])
+        XCTAssertEqual(SubtitleLanguage.allCases.map(\.rawValue),["zh,chi,zho","zh,chi,zho,en,eng","en,eng"])
+        XCTAssertEqual(SubtitleLanguage.preference(in:prefs),.chinese)
+        for mode in SubtitleLanguage.allCases {
+            prefs.set(mode.rawValue,forKey:"subtitle")
+            XCTAssertEqual(SubtitleLanguage.preference(in:prefs),mode)
         }
-        let status = try await bridge.health()
-        XCTAssertTrue(status.contains("libtorrent"))
-        let lease = try await bridge.open(magnetRow)
-        let result = try await RangedHTTP.read(lease.ticket,0..<1,transport:mock)
-        XCTAssertEqual(result.1,42)
-        await lease.close()
-        await lease.close()
-        XCTAssertEqual(methods,["GET","POST","GET","DELETE"])
+        prefs.set("legacy-input",forKey:"subtitle")
+        XCTAssertEqual(SubtitleLanguage.preference(in:prefs),.chinese)
     }
-    func testMagnetCancelledDuringPostAndInvalidReply() async {
-        let bridge = MagnetBridge(api:service,transport:mock)
-        for cancel in [true,false] {
-            var deletes = 0
-            let posted = DispatchSemaphore(value:0)
-            let release = DispatchSemaphore(value:0)
-            MockHTTP.reply = { r in
-                if r.httpMethod == "DELETE" {
-                    XCTAssertEqual(r.url?.path,"/api/v1/magnet/sessions/mag_self")
-                    deletes += 1
-                    return Stub()
-                }
-                if cancel {
-                    posted.signal()
-                    _ = release.wait(timeout:.now()+4)
-                    return Stub(#"{"ready":true,"file_size_bytes":999,"session_id":"mag_self","stream_url":"/api/v1/magnet/sessions/mag_self/stream"}"#)
-                }
-                return Stub(#"{"ready":true,"file_size_bytes":999,"session_id":"mag_self","stream_url":"https://evil.invalid/file"}"#)
-            }
-            let work = Task.detached { try await bridge.open(magnetRow) }
-            if cancel {
-                XCTAssertEqual(posted.wait(timeout:.now()+3),.success)
-                work.cancel()
-                release.signal()
-            }
-            await fails { try await work.value }
-            XCTAssertEqual(deletes,1)
-        }
-        MockHTTP.reply = { _ in Stub(code:503) }
-        await fails { try await bridge.open(magnetRow) }
-        XCTAssertThrowsError(try MagnetBridge.hash("magnet:?xt=urn:btih:wrong"))
+    func testLanguageChangesRanking() {
+        let zh = SubtitleLanguage.chinese, both = SubtitleLanguage.bilingual, en = SubtitleLanguage.english
+        XCTAssertGreaterThan(zh.score("简中",ext:"srt"),zh.score("双语",ext:"ass"))
+        XCTAssertGreaterThan(both.score("双语",ext:"srt"),both.score("简中",ext:"ass"))
+        XCTAssertGreaterThan(en.score("en",ext:"srt"),en.score("双语",ext:"ass"))
+        XCTAssertEqual(en.score("zh-cn",ext:"ass"),0)
+        XCTAssertEqual(zh.score("eng",ext:"ass"),0)
+        XCTAssertEqual(SubtitleLanguage.allCases.map(\.shooterCode),["chn","chn","eng"])
     }
-    func testTorrServerUsesStatPlayWithoutPersistentAdd() async throws {
-        let bridge = MagnetBridge(api:service,torrServer:"http://10.0.0.1:8090",transport:mock)
-        var calls = 0
-        MockHTTP.reply = { r in
-            calls += 1
-            XCTAssertEqual(r.url?.host,"10.0.0.1")
-            XCTAssertEqual(r.httpMethod,"GET")
-            XCTAssertTrue(r.url?.query?.contains("stat=1") == true)
-            return Stub(#"{"file_stats":[{"id":1,"length":7777,"path":"sample.mp4"},{"id":2,"length":456,"path":"home.mkv"}]}"#)
-        }
-        let session = try await bridge.open(magnetRow)
-        XCTAssertTrue(session.ticket.url.query?.contains("index=2") == true)
-        XCTAssertTrue(session.ticket.url.query?.contains("play=1") == true)
-        XCTAssertFalse(session.ticket.url.query?.contains("save") == true)
-        await session.close()
-        XCTAssertEqual(calls,1)
-    }
-    func testSubtitleSearchDownloadSelectAndCleanup() async throws {
-        let subtitles = SubtitleService(api:service,transport:mock)
-        MockHTTP.reply = { request in
-            let url = try XCTUnwrap(request.url)
-            if url.path.hasSuffix("search") {
+    func testSubtitleRequestsHonorLanguageAndTitle() async throws {
+        for (mode,languages) in zip(SubtitleLanguage.allCases,["zh-cn,zh-tw","zh-cn,zh-tw,en","en"]) {
+            let engine = BuiltInSubtitleEngine(language:mode,openKey:"fixture",http:EngineHTTP(transport:mock))
+            var calls = 0
+            MockHTTP.reply = { req in
+                calls += 1
+                let url = try XCTUnwrap(req.url)
+                XCTAssertEqual(url.host,"api.opensubtitles.com")
                 let items = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems ?? []
-                XCTAssertEqual(items.first(where:{ $0.name == "languages" })?.value,"zh,en")
-                XCTAssertEqual(items.first(where:{ $0.name == "title" })?.value,movie.movie.title)
-                XCTAssertEqual(items.first(where:{ $0.name == "season" })?.value,"")
-                return Stub(#"{"items":[{"subtitle_id":"sub_t","title":"../fake.ass","language":"zh-CN","format":"ass","is_bilingual":true,"provider":"test","download_url":"/api/v1/subtitles/sub_t/download"}]}"#)
+                XCTAssertEqual(items.first { $0.name == "languages" }?.value,languages)
+                XCTAssertEqual(items.first { $0.name == "query" }?.value,movie.movie.title)
+                return Stub(#"{"data":[]}"#)
             }
-            XCTAssertEqual(url.path,sub.download_url)
-            return Stub("[Script Info]\nTitle: 自有\n[Events]\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,测试",
-                        ["Content-Type":"text/x-ssa; charset=utf-8"])
+            let result = await engine.warm(movie,force:true)
+            XCTAssertNil(result)
+            XCTAssertEqual(calls,1)
         }
-        let rows = try await subtitles.search(movie)
-        let row = try XCTUnwrap(rows.first)
-        XCTAssertTrue(row.is_bilingual)
-        var file: SubtitleFile? = try await subtitles.download(row)
+    }
+    func testUnmatchedPrivateFileAndCleartextStreamStayPrivate() async {
+        let engine = BuiltInSubtitleEngine(openKey:"fixture",http:EngineHTTP(transport:mock))
+        var item = movie
+        item.movie.tmdb_id = 0
+        item.movie.localID = "private"
+        MockHTTP.reply = { _ in XCTFail("Forbidden request"); return Stub() }
+        let result = await engine.warm(item,force:true)
+        XCTAssertNil(result)
+        let file = BlockFile(size:16384) { _ in XCTFail("No seeking live sources"); return Data() }
+        file.sequential = true
+        let live = await engine.warm(movie,input:MediaInput(address:"live",file:file),force:true)
+        XCTAssertNil(live)
+    }
+    private let cache = EngineCache(root:FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    private func subtitle(_ stub: Stub, link: String = "https://dl.opensubtitles.org/film.ass",
+                          ext: String = "ass") async -> SubtitleFile? {
+        let engine = BuiltInSubtitleEngine(openKey:"fixture",http:EngineHTTP(transport:mock),cache:cache)
+        MockHTTP.reply = { req in
+            switch req.url?.path {
+            case "/api/v1/subtitles":
+                return Stub(#"{"data":[{"attributes":{"language":"zh-cn","files":[{"file_name":"../fake.\#(ext)","file_id":2}]}}]}"#)
+            case "/api/v1/download":
+                XCTAssertEqual(req.httpMethod,"POST")
+                return Stub(#"{"link":"\#(link)"}"#)
+            default:
+                XCTAssertEqual(req.url?.host,"dl.opensubtitles.org")
+                XCTAssertNil(req.value(forHTTPHeaderField:"Api-Key"))
+                return stub
+            }
+        }
+        return await engine.warm(movie,force:true)
+    }
+    func testSubtitleDownloadSelectAndCleanup() async throws {
+        let ass = Stub("[Script Info]\nTitle: 自有\n[Events]\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,测试",
+                       ["Content-Type":"text/x-ssa; charset=utf-8"])
+        var file = await subtitle(ass)
         let path = try XCTUnwrap(file?.path.path)
         XCTAssertFalse(path.contains("fake"))
         XCTAssertTrue(FileManager.default.fileExists(atPath:path))
@@ -315,44 +271,35 @@ final class Stage3Tests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath:path))
     }
     func testSubtitleRefusesUnsafeInput() async throws {
-        let client = SubtitleService(api:service,transport:mock)
-        var privateMovie = movie
-        privateMovie.movie.localID = "private"
-        MockHTTP.reply = { _ in XCTFail("Forbidden request"); return Stub() }
-        await fails { try await client.search(privateMovie) }
-        for (id,ext,path) in [("../etc","ass",sub.download_url), ("sub_t","xml",sub.download_url),
-                              ("sub_t","ass","https://evil.invalid/file"), ("sub_t","ass",sub.download_url+"?token=1")] {
-            let row = CloudSubtitle(subtitle_id:id,title:"",language:"",format:ext,provider:"",download_url:path,is_bilingual:false)
-            await fails { try await client.download(row) }
+        let body = Stub("[Script Info]\n[Events]\nDialogue: Test",["Content-Type":"text/plain"])
+        for link in ["http://dl.opensubtitles.org/film","https://opensubtitles.org.invalid/f","https://user@dl.opensubtitles.org/file"] {
+            let file = await subtitle(body,link:link)
+            XCTAssertNil(file)
         }
         for stub in [Stub("html",["Content-Type":"text/html"]),Stub("no subtitles",["Content-Type":"text/plain"]),
                      Stub("x",["Content-Length":"3000000","Content-Type":"text/plain"]),
-                     Stub(code:302,["Location":"https://evil.invalid/f"]) ] {
-            MockHTTP.reply = { _ in stub }
-            await fails { try await client.download(sub) }
+                     Stub(code:302,["Location":"https://evil.invalid/f"])] {
+            let file = await subtitle(stub)
+            XCTAssertNil(file)
         }
-        let row = CloudSubtitle(subtitle_id:"sub_t",title:"",language:"",format:"srt",provider:"",download_url:sub.download_url,is_bilingual:false)
-        MockHTTP.reply = { _ in Stub("1\r\n00:00:03,000 --> 00:00:04,000\r\n测试",["Content-Type":"application/x-subrip"]) }
-        let track = try await client.download(row)
-        XCTAssertEqual(track.path.pathExtension,"srt")
-        XCTAssertThrowsError(try track.select { _ in false })
+        XCTAssertThrowsError(try SubtitleService.validate(body.data,ext:"xml"))
+        XCTAssertThrowsError(try SubtitleService.validate(body.data+Data("\n[Fonts]".utf8),ext:"ass"))
+        XCTAssertThrowsError(try SubtitleService.validate(Data(repeating:65,count:SubtitleService.limit+1),ext:"ass"))
     }
     func testSRTDeclaredTypeAndCueHeader() async throws {
-        let client = SubtitleService(api:service,transport:mock)
-        let row = CloudSubtitle(subtitle_id:sub.id,title:"",language:"zh",format:"srt",
-                                provider:"test",download_url:sub.download_url,is_bilingual:false)
         let timing = "00:00:03,000 --> 00:00:04,000"
         for newline in ["\n","\r\n"] {
             let body = ["1",timing,"字幕"].joined(separator:newline)
-            MockHTTP.reply = { _ in Stub(body,["Content-Type":"Application/X-SubRip; charset=UTF-8"]) }
-            let file = try await client.download(row)
+            let result = await subtitle(Stub(body,["Content-Type":"Application/X-SubRip; charset=UTF-8"]),ext:"srt")
+            let file = try XCTUnwrap(result)
             XCTAssertEqual(try Data(contentsOf:file.path),Data(body.utf8))
+            XCTAssertThrowsError(try file.select { _ in false })
         }
         let srt = ["Content-Type":"application/x-subrip"]
         for stub in [Stub(timing), Stub(timing,["Content-Type":"text/html"]),
                      Stub("1\r\n00:00:03,000 --> invalid",srt), Stub(timing + "\0",srt)] {
-            MockHTTP.reply = { _ in stub }
-            await fails { try await client.download(row) }
+            let file = await subtitle(stub,ext:"srt")
+            XCTAssertNil(file)
         }
     }
 }

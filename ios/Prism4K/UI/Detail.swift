@@ -16,9 +16,10 @@ struct Peek: View {
                         Artwork(movie:movie,wide:true,aura:true).frame(height:min(230,width*0.5625))
                             .matchedGeometryEffect(id:focus.key,in:portal)
                         Text(movie.title).font(Ink.section).padding(.horizontal,20)
-                        Text(movie.best_spec?.summary ?? "播放时显示实测参数")
-                            .font(Ink.mono).foregroundStyle(Ink.cyan).padding(.horizontal,20).padding(.bottom,20)
-                    }.pane(30)
+                        if let spec = movie.best_spec {
+                            Text(spec.summary).font(Ink.mono).foregroundStyle(Ink.cyan).padding(.horizontal,20)
+                        }
+                    }.padding(.bottom,20).pane(30)
                         .background {
                             Artwork(movie:movie,wide:true,aura:true).blur(radius:56).opacity(pulse ? 0.38:0.18)
                         }
@@ -72,15 +73,17 @@ struct Detail: View {
                         TitleLogo(movie:m).frame(minHeight:34).rise(0)
                         if let source = m.displaySource { Tag(source) }
                         if !m.subtitle.isEmpty { Text(m.subtitle).font(Ink.card).foregroundStyle(Ink.secondary).rise(1) }
-                        Button {
-                            Motion.snappyPop.fire()
-                            withAnimation(Motion.pop) { info.toggle() }
-                        } label: {
-                            HStack { Specs(movie:m); Text("技术参数").font(.caption); Image(systemName:"info.circle").font(Ink.mono) }
-                        }.rise(2)
-                        if info {
-                            Text(m.best_spec?.summary ?? "播放时显示实测参数").font(Ink.mono)
-                                .padding(16).pane(18).transition(.scale(scale:0.86,anchor:.topLeading).combined(with:.opacity))
+                        if let spec = m.best_spec {
+                            Button {
+                                Motion.snappyPop.fire()
+                                withAnimation(Motion.pop) { info.toggle() }
+                            } label: {
+                                HStack { Specs(movie:m); Text("技术参数").font(.caption); Image(systemName:"info.circle").font(Ink.mono) }
+                            }.accessibilityIdentifier("technicalSpecs").rise(2)
+                            if info {
+                                Text(spec.summary).font(Ink.mono)
+                                    .padding(16).pane(18).transition(.scale(scale:0.86,anchor:.topLeading).combined(with:.opacity))
+                            }
                         }
                         Button { app.play(m) } label: {
                             Label(app.needsSource(m) ? "选择播放来源" : progress.map { "继续播放 · "+clockText($0.time) } ?? "播放",systemImage:"play.fill").cta()
@@ -121,9 +124,8 @@ struct Detail: View {
         }.task(id:focus.key) {
             let original = focus.movie
             if original.referenceOnly { return }
-            if original.localID == nil && (original.cast == nil || original.overview == nil || app.backend != nil) {
-                if let server = try? await app.backend?.detail(original) { full = server }
-                else if let detail = try? await app.scraper.detail(original) { full = detail }
+            if original.localID == nil && (original.cast == nil || original.overview == nil) {
+                if let detail = try? await app.scraper.detail(original) { full = detail }
             } else { season = original.fileSeason }
             app.preheat(m)
         }.task(id:season) {

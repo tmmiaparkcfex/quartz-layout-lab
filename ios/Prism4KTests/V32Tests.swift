@@ -5,17 +5,6 @@ import FoundationNetworking
 #endif
 @testable import Prism4K
 
-private final class HangingHome: URLProtocol, @unchecked Sendable {
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        XCTAssertEqual(request.url?.lastPathComponent,"home")
-        XCTAssertEqual(request.timeoutInterval,2.5,accuracy:0.01)
-        // A stalled transport must be cancelled by the real home() deadline.
-    }
-    override func stopLoading() {}
-}
-
 private final class DelayedTMDB: URLProtocol, @unchecked Sendable {
     static let lock = NSLock()
     static var searches = 0, active = 0, peak = 0, activeDetails = 0, peakDetails = 0
@@ -75,7 +64,7 @@ private final class DelayedTMDB: URLProtocol, @unchecked Sendable {
 
 final class V32Tests: XCTestCase {
     private let cache = EngineCache(root:FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
-    private var snapshot: HomeSnapshot { HomeSnapshot(cache:cache,service:service.base) }
+    private var snapshot: HomeSnapshot { HomeSnapshot(cache:cache) }
     override func tearDown() {
         MockHTTP.reply = { _ in throw PrismError.denied }
         try? FileManager.default.removeItem(at:cache.root)
@@ -85,6 +74,37 @@ final class V32Tests: XCTestCase {
     private func page(_ id: Int) -> Home {
         Home(hero_banners:[movie(id)],shelves:[Shelf(id:"best",title:"高分经典",items:[movie(id)])])
     }
+    func testLegacySnapshotCannotBeReusedAsNativeMetadata() throws {
+        XCTAssertTrue(snapshot.write(page(42)))
+        let path = cache.url(HomeSnapshot.path)
+        var old = try XCTUnwrap(JSONSerialization.jsonObject(with:Data(contentsOf:path)) as? [String:Any])
+        old["version"] = 1
+        try cache.write(JSONSerialization.data(withJSONObject:old),HomeSnapshot.path)
+        XCTAssertNil(snapshot.read())
+        var row = movie(7)
+        row.poster_url = "http://localhost/poster"
+        XCTAssertNil(row.forDisk.poster_url)
+    }
+    @MainActor func testOnlineMetadataDoesNotImplyPlayback() async throws {
+        let tmdb = try XCTUnwrap(BuiltInTMDBScraper(key:"").card(["id":22,"title":"Film"],type:"movie"))
+        XCTAssertNil(tmdb.localID)
+        XCTAssertNil(tmdb.best_spec)
+        XCTAssertEqual(tmdb.displaySource,"TMDB 资料")
+        #if os(iOS) && !SWIFT_PACKAGE
+        let cinema = Cinema(homeCache:cache)
+        cinema.offline = false
+        XCTAssertTrue(cinema.needsSource(tmdb))
+        cinema.play(tmdb)
+        XCTAssertTrue(cinema.sourceGuide)
+        XCTAssertNil(cinema.playing)
+        XCTAssertFalse(cinema.binding)
+        cinema.chooseSource()
+        XCTAssertEqual(cinema.tab,1)
+        XCTAssertTrue(cinema.adding)
+        XCTAssertNil(cinema.addingChoices)
+        XCTAssertFalse(cinema.sourceGuide)
+        #endif
+    }
     func testSnapshotRoundTripAndNoTickets() throws {
         var m = Movie(tmdb_id:7,media_type:"tv",title:"片名",original_title:"Film",logo_url:"https://image.tmdb.org/l.png",
                       backdrop_url:"https://image.tmdb.org/b.jpg",poster_url:"https://image.tmdb.org/p.jpg",aura_colors:["#4080FF"],
@@ -92,13 +112,13 @@ final class V32Tests: XCTestCase {
                       codec:"HEVC",hdr:"DV",audio:"Atmos",fps:24,has_zh_sub:true,resolution:"4K"),overview:"内容",
                       seasons:[Season(season_number:2,episodes:[Episode(episode_number:4,name:"Ep",still_url:"https://image.tmdb.org/e.jpg",intro_end_sec:22)])],
                       cast:[ActorCredit(name:"A",profile_url:"https://image.tmdb.org/a.jpg",character:"B")],
-                      recommendations:[movie(9)],similar:[movie(10)],has_magnet_fallback:true,alive_4k_count:3,has_magnet:true,magnet_seeders:12)
+                      recommendations:[movie(9)],similar:[movie(10)])
         let page = Home(hero_banners:[m],shelves:[Shelf(id:"a",title:"热门剧集",items:[m])])
         XCTAssertTrue(snapshot.write(page))
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         XCTAssertEqual(try encoder.encode(page),try encoder.encode(XCTUnwrap(snapshot.read())))
-        XCTAssertNil(HomeSnapshot(cache:cache,service:"https://other.invalid").read())
+        XCTAssertNil(HomeSnapshot(cache:cache,namespace:"legacy").read())
         m.poster_url = "https://example.invalid/a?ticket=mustNotPersist"
         m.cast?[0].profile_url = "https://me:mustNotPersist@example.invalid/1"
         m.similar?[0].logo_url = "https://example.invalid/#mustNotPersist"
@@ -134,7 +154,7 @@ final class V32Tests: XCTestCase {
         XCTAssertEqual(events,[0])
         let published = events
         let empty = Home(hero_banners:[],shelves:[])
-        await feed.refresh(disk,server:{ XCTAssertEqual(published,[0]); return empty },collection:{ _ in
+        await feed.refresh(disk,collection:{ _ in
             XCTAssertEqual(published,[0]); return nil
         }) { home,_ in
             events.append(1)
@@ -152,8 +172,7 @@ final class V32Tests: XCTestCase {
         try cache.write(Data(contentsOf:url),"MetadataCache/Art/"+link.fingerprint)
         var full = page
         full.hero_banners[0].poster_url = link
-        let base = UserDefaults.standard.string(forKey:"service") ?? "http://127.0.0.1:8000/api/v1"
-        XCTAssertTrue(HomeSnapshot(cache:cache,service:base).write(full))
+        XCTAssertTrue(HomeSnapshot(cache:cache).write(full))
         let boot = Date()
         let cinema = Cinema(homeCache:cache)
         let duration = Date().timeIntervalSince(boot)
@@ -165,23 +184,20 @@ final class V32Tests: XCTestCase {
         #endif
     }
 
-    @MainActor func testRealHomeDeadlineAndIndependentStreaming() async throws {
+    @MainActor func testIndependentStreamingDoesNotWaitForOldDeadline() async throws {
         let feed = HomeFeed()
         let disk = snapshot
         feed.restore(disk) { _,_ in }
-        XCTAssertNotEqual(try service.request("search").timeoutInterval,2.5)
         let start = Date()
         var first: TimeInterval?
         var counts = Set<Int>()
         var initialHero: String?
         let movies = (1...5).map(movie)
-        await feed.refresh(disk,server:{
-            try? await service.home(transport:Transport(protocols:[HangingHome.self]))
-        },collection:{ i in
+        await feed.refresh(disk,collection:{ i in
             try? await Task.sleep(for:.milliseconds(30*(5-i)))
             return Shelf(id:"lane\(i)",title:BuiltInTMDBScraper.collections[i].0,items:[movies[i],movies[i]])
         }) { home,offline in
-            XCTAssertTrue(offline)
+            XCTAssertFalse(offline)
             if first == nil { first = Date().timeIntervalSince(start) }
             if initialHero == nil { initialHero = home.hero_banners.first?.id }
             if home.shelves.count < 5 { XCTAssertEqual(home.hero_banners.first?.id,initialHero) }
@@ -190,33 +206,32 @@ final class V32Tests: XCTestCase {
         }
         let elapsed = Date().timeIntervalSince(start)
         let firstTime = try XCTUnwrap(first)
-        print("V32: first lane \(firstTime*1000) ms; stalled home \(elapsed*1000) ms")
+        print("V32: first lane \(firstTime*1000) ms; native home \(elapsed*1000) ms")
         XCTAssertLessThan(firstTime,1.5)
         XCTAssertEqual(counts,Set(1...5))
         XCTAssertEqual(disk.read()?.shelves.map(\.title),BuiltInTMDBScraper.collections.map { $0.0 })
         XCTAssertEqual(disk.read()?.hero_banners.map(\.id),movies.map(\.id))
-        XCTAssertGreaterThan(elapsed,2.25)
-        XCTAssertLessThan(elapsed,4.5)
+        XCTAssertLessThan(elapsed,2.0)
     }
 
-    @MainActor func testLateServerPriorityGenerationAndServiceIsolation() async throws {
+    @MainActor func testLateNativeGenerationAndSnapshotIsolation() async throws {
         let feed = HomeFeed()
         let disk = snapshot
         feed.restore(disk) { _,_ in }
         let old = page(1), fresh = page(2)
-        let late = Task { await feed.refresh(disk,server:{
-            try? await Task.sleep(for:.milliseconds(250)); return old
-        },collection:{ _ in nil }) { _,_ in XCTFail("obsolete generation") } }
+        let late = Task { await feed.refresh(disk,collection:{ _ in
+            try? await Task.sleep(for:.milliseconds(250)); return old.shelves.first
+        }) { _,_ in XCTFail("obsolete generation") } }
         await Task.yield()
         try await Task.sleep(for:.milliseconds(20))
-        await feed.refresh(disk,server:{ fresh },collection:{ i in
+        await feed.refresh(disk,collection:{ i in
             try? await Task.sleep(for:.milliseconds(45))
-            return i == 1 ? old.shelves.first : nil
+            return i == 1 ? fresh.shelves.first : nil
         }) { _,_ in }
         let accepted = await late.value
         XCTAssertFalse(accepted)
         XCTAssertEqual(disk.read()?.shelves.first?.items.first?.tmdb_id,2)
-        await feed.refresh(HomeSnapshot(cache:cache,service:"new-service"),server:{ nil },collection:{ _ in nil }) {
+        await feed.refresh(HomeSnapshot(cache:cache,namespace:"new"),collection:{ _ in nil }) {
             home,_ in XCTAssertTrue(home.hero_banners.isEmpty); XCTAssertTrue(home.shelves.isEmpty)
         }
     }

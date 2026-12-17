@@ -110,7 +110,7 @@ actor AutoCache {
             guard try await service.receipt(file) == file else { throw PrismError.denied }
             var ticket = try await service.original(file)
             try Task.checkCancellation()
-            guard Endpoint.valid(ticket.url), ticket.url.scheme == "https", ticket.trustedBridge == nil else { throw PrismError.denied }
+            guard Endpoint.valid(ticket.url), ticket.url.scheme == "https" else { throw PrismError.denied }
             ticket.ownedFile = file
             return ticket
         } catch {

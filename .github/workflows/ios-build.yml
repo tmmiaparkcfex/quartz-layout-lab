@@ -48,7 +48,7 @@ jobs:
           xcodebuild test -project Prism4K.xcodeproj -scheme Prism4K \
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
             -disableAutomaticPackageResolution -resultBundlePath Test.xcresult
-      - name: Check twelve XCUIScreen PNGs
+      - name: Check thirteen XCUIScreen PNGs
         run: |
           set -euo pipefail
           xcrun xcresulttool export attachments --path Test.xcresult --output-path Attachments

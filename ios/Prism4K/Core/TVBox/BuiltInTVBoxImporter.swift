@@ -245,17 +245,4 @@ struct BuiltInTVBoxImporter {
         result.skipped += feeds.count
         return result
     }
-    // Only explicit opt-in. Never forward subscription credentials, arbitrary site
-    // definitions, crawler code or local services to a remote importer.
-    func sync(_ videos: [TVBoxVideo],api: PrismAPI) async throws -> Int {
-        let clean = videos.filter { SubscriptionHTTP.allowed($0.url) && $0.url.scheme == "https" && $0.url.query == nil && $0.drive == nil && !$0.live }
-        guard !clean.isEmpty else { throw PrismError.denied }
-        let rows = clean.map { ["vod_name":$0.name,"vod_play_url":$0.url.absoluteString] }
-        let body: ObjectMap = ["name":"Prism","raw_json":["vod_list":rows],"require_4k":require4K]
-        _ = try await http.transport.data(api.request("tvbox/import",body:JSONSerialization.data(withJSONObject:body)))
-        let response = try await http.transport.data(api.request("tvbox/sources"))
-        guard let obj = try JSONSerialization.jsonObject(with:response) as? ObjectMap,
-              let count = Int(obj.str("total")) else { throw PrismError.malformed }
-        return count
-    }
 }

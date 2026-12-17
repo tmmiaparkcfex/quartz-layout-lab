@@ -54,7 +54,9 @@ struct ControlPanel: View {
         Group {
             if player.tuning.group == 1 {
                 Button("重新匹配并挂载") { player.refreshSubtitles() }.padding(10).bubble()
-                cloudList.task { await player.searchSubtitles() }
+                if !player.cloudStatus.isEmpty {
+                    Text(player.cloudStatus).font(.caption).foregroundStyle(Ink.secondary).lineLimit(2)
+                }
             } else { tracks(false) }
             HStack { Text("字号"); CrystalSlider(value:$player.tuning.scale,in:0.5...2,step:0.05) }
                 .onChange(of:player.tuning.scale) { _,x in player.set("sub-scale",String(x)) }
@@ -67,27 +69,6 @@ struct ControlPanel: View {
                 Spacer()
                 Button("+0.5s") { player.tuning.delay += 0.5 }.padding(8).bubble()
             }.onChange(of:player.tuning.delay) { _,x in player.set("sub-delay",String(x)) }
-        }
-    }
-    var cloudList: some View {
-        LazyVStack(alignment:.leading,spacing:8) {
-            if !player.cloudStatus.isEmpty {
-                Text(player.cloudStatus).font(.caption).foregroundStyle(Ink.secondary).lineLimit(2)
-            }
-            ForEach(player.cloudRows) { row in
-                Button { player.selectSubtitle(row) } label: {
-                    VStack(alignment:.leading,spacing:6) {
-                        Text(row.title).lineLimit(2).multilineTextAlignment(.leading)
-                        HStack(spacing:6) {
-                            Tag(row.ext == "ass" ? "ASS 特效" : "SRT",Ink.cyan)
-                            if row.is_bilingual { Tag("简英双语",Ink.gold) }
-                            Text(row.provider).lineLimit(1).font(.caption2).foregroundStyle(Ink.secondary)
-                            Spacer(minLength:0)
-                            if player.downloading == row.id { ProgressView().controlSize(.small) }
-                        }
-                    }.padding(10).frame(maxWidth:.infinity,alignment:.leading).pane(14)
-                }.disabled(player.downloading != nil || player.waiting)
-            }
         }
     }
     @ViewBuilder func tracks(_ audio: Bool) -> some View {

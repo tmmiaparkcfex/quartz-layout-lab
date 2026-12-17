@@ -35,7 +35,7 @@ struct Comment: Codable, Hashable {
             let label = row.str("source","platform")
             guard !["local","demo","本地演示"].contains(label.lowercased()) else { return nil }
             let source = custom ? "自定义弹幕源" :
-                (["腾讯","B站","爱奇艺","优酷","芒果","自定义弹幕源"].contains(label) ? label:"影片服务")
+                (["腾讯","B站","爱奇艺","优酷","芒果","自定义弹幕源"].contains(label) ? label:"弹幕源")
             let p = row.str("p").components(separatedBy:",")
             if p.count >= 3 {
                 return Comment(Double(p[0]),p[1],color(p[2]),row.str("m","text"),source)

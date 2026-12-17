@@ -180,14 +180,6 @@ final class DriveTests: XCTestCase {
                 let fixture = DriveFixture(drive)
                 var reports = 0
                 MockHTTP.reply = { r in
-                    if r.url?.path == "/api/v1/play/report" {
-                        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with:r.requestBytes()) as? [String:Any])
-                        XCTAssertEqual(json["event"] as? String,"share_dead")
-                        XCTAssertEqual(Set(json.keys),["source_id","event","latency_ms"])
-                        XCTAssertNil(r.value(forHTTPHeaderField:"Authorization"))
-                        reports += 1
-                        return Stub("{}")
-                    }
                     if r.url?.lastPathComponent == "renew" { return Stub(reason == "token" ? "expired" : "ok") }
                     if reason == "timeout" { throw URLError(.timedOut) }
                     return Stub(reason)
@@ -195,11 +187,11 @@ final class DriveTests: XCTestCase {
                 let cache = AutoCache(ledger:Ledger(),persist:{ _ in })
                 let candidate = row(drive,url)
                 let backup = Candidate(source_id:"next",provider:drive,share_url:url,spec:candidate.spec)
-                var queue = BackupQueue([candidate,backup],bound:[drive],magnet:false)
+                var queue = BackupQueue([candidate,backup],bound:[drive])
                 let first = try XCTUnwrap(queue.pop())
                 do {
                     _ = try await cache.open(fixture.sdk,candidate:first) {
-                        await service.report(Report(source_id:first.source_id,event:.share_dead,latency_ms:0),transport:mock)
+                        reports += 1
                     }
                     XCTFail("Expected a failed share")
                 } catch PrismError.reauthorize { XCTAssertEqual(reason,"token") }

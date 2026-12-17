@@ -114,7 +114,10 @@ struct FilmSurface: UIViewRepresentable {
         }
     }
     func mount(_ input: MediaInput,refresh: Bool = false) {
-        guard store.mayEnrich(item.movie) || refresh else { return }
+        guard store.mayEnrich(item.movie), item.movie.tmdb_id > 0, input.file?.sequential != true else {
+            if refresh { cloudStatus = "此来源未启用在线字幕匹配" }
+            return
+        }
         let engine = store.subtitles
         attachTask?.cancel()
         if refresh { manualSubtitle = false; cloudStatus = "正在重搜…" }
@@ -135,45 +138,10 @@ struct FilmSurface: UIViewRepresentable {
         if let video { mount(video,refresh:true) }
         else { cloudStatus = "请等影片加载完成" }
     }
-    @Published var cloudRows = [CloudSubtitle]()
     @Published var cloudStatus = ""
-    @Published var downloading: String?
-    private var subtitleTask: Task<Void,Never>?
-    private var magnet: MagnetSession?
     private let decoder = Decoder()
-
-    func searchSubtitles() async {
-        guard item.movie.localID == nil, store.backend != nil else { return }
-        guard cloudRows.isEmpty else { return }
-        cloudStatus = "正在匹配中英字幕…"
-        do {
-            let rows = try await SubtitleService(api:store.api).search(item)
-            try Task.checkCancellation()
-            guard active else { return }
-            cloudRows = rows
-            cloudStatus = rows.isEmpty ? "未找到匹配字幕" : ""
-        } catch { if !Task.isCancelled && active { cloudStatus = "字幕服务暂不可用" } }
-    }
-    func selectSubtitle(_ row: CloudSubtitle) {
-        guard active, video != nil, frame.loaded, downloading == nil else { return }
-        manualSubtitle = true
-        attachTask?.cancel()
-        downloading = row.id
-        cloudStatus = "正在加载…"
-        subtitleTask = Task {
-            defer { if !Task.isCancelled { downloading = nil } }
-            do {
-                let file = try await SubtitleService(api:store.api).download(row)
-                try Task.checkCancellation()
-                try await decoder.addSubtitle(file)
-                try Task.checkCancellation()
-                cloudStatus = "已选择 · " + row.title
-            } catch { if !Task.isCancelled { cloudStatus = "字幕下载或加载失败" } }
-        }
-    }
     private var video: MediaInput?
     private var session: Task<Void,Never>?
-    private var sourceFile: CloudFileHandle?
     private var seekGuard = 0.0
     private var refreshLink: CADisplayLink?
     private var lastFPS: Double = 0
@@ -270,64 +238,19 @@ struct FilmSurface: UIViewRepresentable {
         if commentsConfig.enabled { match() }
         session = Task { [weak self] in await self?.run(layer) }
     }
-    private func report(_ c: Candidate?,_ event: Report.Event,_ started: Double) {
-        guard let c, !Task.isCancelled else { return }
-        let api = store.api
-        let r = Report(source_id:c.source_id,event:event,latency_ms:Int(max(0,clock-started)*1000))
-        Task { await api.report(r) }
-    }
-    private func reportDead(_ candidate: Candidate, _ started: Double) { report(candidate,.share_dead,started) }
     private func run(_ layer: ScreenLayer) async {
+        guard let local = store.library[item.movie.id] else { fault = "片库中未找到该影片"; return }
         var position = store.history[item.id]?.time ?? 0
-        let local = store.library[item.movie.id]
-        let privateItem = item.movie.localID != nil
-        var queue = BackupQueue([],bound:[],magnet:false)
-        if !privateItem {
-            do {
-                let ids = store.drives
-                let result = try await store.api.resolve(ResolveRequest(item:item,providers:ids))
-                queue = BackupQueue(result.candidates,bound:Set(ids),magnet:UserDefaults.standard.bool(forKey:"magnet"))
-            } catch { if active { fault = "暂时无法连接影片服务" }; return }
-        }
+        var branches = [local.input] + local.backups
         var switching = false
-        var reason: String?
-        var branches = local.map { [$0.input] + $0.backups } ?? []
-        while active && !Task.isCancelled {
-            let candidate = queue.pop()
-            guard candidate != nil || !branches.isEmpty else {
-                store.notice(nil)
-                fault = reason ?? "暂无可用线路，稍后重试"
-                return
-            }
-            let began = clock
+        while active && !Task.isCancelled && !branches.isEmpty {
+            let reason: String
             do {
-                let input: MediaInput
-                if let local, !branches.isEmpty {
-                    route = local.subscription == nil ? store.connections.first(where:{ $0.id == local.source })?.label ?? "私库" : "TVBox"
-                    let branch = branches.removeFirst()
-                    input = try await branch.prepare()
-                } else if let candidate {
-                    route = candidate.provider == .magnet ? "磁力流式" : candidate.provider.name
-                    if !switching { store.notice("正在连接\(route)…",busy:true) }
-                    let ticket: DirectStreamTicket
-                    if candidate.provider == .magnet {
-                        guard UserDefaults.standard.bool(forKey:"magnet") else { continue }
-                        let bridge = MagnetBridge(api:store.api,torrServer:UserDefaults.standard.string(forKey:"torrServer") ?? "")
-                        let lease = try await bridge.open(candidate)
-                        magnet = lease
-                        ticket = lease.ticket
-                    } else {
-                        ticket = try await Drives.ticket(candidate) { [weak self] in
-                            await self?.reportDead(candidate,began)
-                        }
-                    }
-
-                    sourceFile = ticket.ownedFile
-                    try Task.checkCancellation()
-                    input = try await MediaInput.open(ticket)
-                } else { throw PrismError.empty }
+                route = local.subscription == nil ? store.connections.first(where:{ $0.id == local.source })?.label ?? "私库" : "TVBox"
+                let branch = branches.removeFirst()
+                let input = try await branch.prepare()
                 try Task.checkCancellation()
-                let lang = UserDefaults.standard.string(forKey:"subtitle") ?? "zh,chi,zho"
+                let lang = SubtitleLanguage.current.rawValue
                 try await decoder.load(input,surface:layer,position:position,language:lang,night:tuning.night)
                 video = input
                 if paused { await decoder.set("pause","yes") }
@@ -368,9 +291,7 @@ struct FilmSurface: UIViewRepresentable {
                     if !firstFrame && !f.seeking && !f.buffering && f.position > 0 {
                         waiting = false
                         firstFrame = true
-                        report(candidate,.play_ok,began)
                         if switching { store.notice("已切换备用线路") }
-                        else if candidate != nil { store.notice(nil) }
                     }
                     if !f.seeking && clock >= seekGuard && firstFrame { position = f.position }
                     if clock - saved > 5 {
@@ -383,9 +304,8 @@ struct FilmSurface: UIViewRepresentable {
                     }
                     let moving = dragging || f.seeking || clock < seekGuard
                     let phase: StallGate.Phase = paused ? .paused : (moving ? .seeking : .playing)
-                    let decision = gate.sample(now:clock,position:f.position,phase:phase,hasBackup:!queue.remaining.isEmpty || !branches.isEmpty)
+                    let decision = gate.sample(now:clock,position:f.position,phase:phase,hasBackup:!branches.isEmpty)
                     if case .switchAt(let t) = decision {
-                        report(candidate,.stalled_fallback,began)
                         if firstFrame { position = t }
                         switching = true
                         break
@@ -399,26 +319,20 @@ struct FilmSurface: UIViewRepresentable {
                        interval.contains(f.position) { skipIntro() }
                     try await Task.sleep(for:.milliseconds(200))
                 }
+                reason = "当前线路缓冲超时"
             } catch is CancellationError { break }
             catch PrismError.shareDead { reason = "分享已失效，暂无其他可用线路" }
             catch PrismError.reauthorize {
                 store.drives = Drives.bound
                 reason = "网盘授权已失效，请从片库重新绑定"
-                if privateItem { fault = reason }
-                else { store.notice(reason) }
             }
             catch PrismError.quota { reason = "网盘空间不足，未发现更多可安全清理的临时项" }
-            catch PrismError.engineUnavailable { reason = "磁力引擎未配置，请在「我的」检查服务" }
-            catch PrismError.unsupported {
-                reason = candidate?.provider == .magnet ? "无法解码磁力影片" : "未获得此网盘的分享接收权限"
-                if privateItem && branches.isEmpty { fault = "当前解码或渲染设备不可用" }
-            }
-            catch {
-                if candidate?.provider == .magnet { reason = "磁力流不可用，请检查服务与做种状态" }
-                if privateItem && branches.isEmpty && active { fault = "无法打开私库原片，请检查连接与文件权限" }
-            }
+            catch PrismError.unsupported { reason = "当前解码或渲染设备不可用" }
+            catch { reason = "无法打开私库原片，请检查连接与文件权限" }
             await finishSource()
-            if privateItem && branches.isEmpty { return }
+            guard active, !Task.isCancelled else { return }
+            if branches.isEmpty { fault = reason; return }
+            switching = true
         }
         await finishSource()
     }
@@ -440,20 +354,12 @@ struct FilmSurface: UIViewRepresentable {
     }
     private func finishSource() async {
         attachTask?.cancel()
-        subtitleTask?.cancel()
-        subtitleTask = nil
-        downloading = nil
-        if !cloudRows.isEmpty { cloudStatus = "" }
+        cloudStatus = ""
         thumbTask?.cancel()
         video = nil
         waiting = true
         await decoder.close()
-        if let session = magnet {
-            magnet = nil
-            await session.close()
-        }
         await thumbTask?.value
-        if let file = sourceFile { sourceFile = nil; await AutoCache.shared.release(file) }
     }
     func stop() {
         active = false
@@ -466,9 +372,7 @@ struct FilmSurface: UIViewRepresentable {
         refreshLink?.invalidate()
         refreshLink = nil
         session?.cancel()
-        subtitleTask?.cancel()
         thumbTask?.cancel()
-        if let session = magnet { Task { await session.close() } }
         if frame.position > 0 && frame.end == nil && !completed {
             store.save(item,at:frame.position,total:frame.duration)
         }

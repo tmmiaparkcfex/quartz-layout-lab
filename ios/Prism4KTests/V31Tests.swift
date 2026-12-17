@@ -40,7 +40,10 @@ final class V31Tests: XCTestCase {
         for case let path as URL in files where path.pathExtension == "swift" {
             count += 1
             let body = try String(contentsOf:path,encoding:.utf8)
-            for phrase in ["爆炸级","盲盒神片","洗白","虫洞跃迁","臻映","天花板","保底真","免费真","上拉弹出"] {
+            for phrase in ["爆炸级","盲盒神片","洗白","虫洞跃迁","臻映","天花板","保底真","免费真","上拉弹出",
+                           "影片服务","在线片库","127.0.0.1:8000","PrismAPI","TorrServer","MagnetBridge","磁力流式",
+                           "tvbox/import","play/resolve","play/report","高级与网络服务","115 目录 ID","播放时显示实测参数",
+                           "语言代码","forKey:\"service\"","forKey:\"magnet\"","forKey:\"torrServer\""] {
                 XCTAssertFalse(body.contains(phrase),path.lastPathComponent)
             }
             XCTAssertNil(body.range(of:#"\b(Toggle|Slider|TabView)\s*\("#,options:.regularExpression))
@@ -92,27 +95,22 @@ final class V31Tests: XCTestCase {
         XCTAssertNil(BuiltInTVBoxImporter.webURL("http://external.invalid/test.json"))
         XCTAssertNil(BuiltInTVBoxImporter.webURL("https://me:pw@host.invalid/test.json"))
     }
-    func testTVBoxMobileAndExplicitSync() async throws {
+    func testTVBoxOnlyFetchesSubscriptionAndCatalog() async throws {
         var calls = [String]()
         MockHTTP.reply = { req in
             let path = try XCTUnwrap(req.url?.path)
+            XCTAssertEqual(req.httpMethod,"GET")
             calls.append(path)
             switch path {
             case "/feed": return Stub(#"{"sites":[{"api":"https://site.invalid/api","type":1},{"type":3,"api":"https://site.invalid/script"}]}"#)
             case "/api": return Stub(#"{"list":[{"vod_name":"Test 2160p","vod_play_url":"https://v.invalid/film.mp4"}]}"#)
-            case "/api/v1/tvbox/import":
-                XCTAssertEqual(req.httpMethod,"POST")
-                XCTAssertFalse(String(decoding:try req.requestBytes(),as:UTF8.self).contains("script"))
-                return Stub("{}")
-            case "/api/v1/tvbox/sources": return Stub(#"{"total":3}"#)
             default: throw PrismError.denied
             }
         }
         let importer = BuiltInTVBoxImporter(http:http)
         let rows = try await importer.load("https://site.invalid/feed")
         XCTAssertEqual(calls,["/feed","/api"])
-        let total = try await importer.sync(rows,api:service)
-        XCTAssertEqual(total,3)
+        XCTAssertEqual(rows.count,1)
     }
     func testRealXMLAndSegmentSchemas() throws {
         let bili = CommentXML.read(Data(#"<i><d p="12.5,5,25,16711680">A &amp; B</d></i>"#.utf8))
@@ -158,11 +156,10 @@ final class V31Tests: XCTestCase {
         let album: ObjectMap = ["channel":"电视剧","title":"三体","videos":[["number":"2","tvId":1234567,"duration":1800]]]
         XCTAssertEqual(client.iqiyiID(["data":["templates":[["albumInfo":album]]]],key)?.0,"1234567")
     }
-    func testBackendCacheAndCustomFallback() async throws {
-        let client = BuiltInDanmakuEngine(api:service,custom:"https://custom.invalid",http:http,cache:cache)
+    func testBuiltinCacheAndCustomExtension() async throws {
+        let client = BuiltInDanmakuEngine(custom:"https://custom.invalid",http:http,cache:cache)
         MockHTTP.reply = { req in
             switch req.url?.path {
-            case "/api/v1/danmaku/comments": return Stub(#"{"is_live":false,"comments":[{"text":"演示","time_sec":0}]}"#)
             case "/api/v2/search/episodes": return Stub(#"{"animes":[{"animeTitle":"Prism","episodes":[{"episodeId":23,"episodeNumber":2}]}]}"#)
             case "/api/v2/comment/23": return Stub(#"{"comments":[{"p":"4.5,4,65535","m":"Hi"}]}"#)
             default: return Stub("{}")
@@ -175,6 +172,9 @@ final class V31Tests: XCTestCase {
         MockHTTP.reply = { _ in XCTFail("unexpected request"); throw PrismError.denied }
         let offline = await client.load(media)
         XCTAssertEqual(rows,offline)
+        MockHTTP.reply = { _ in Stub("{}") }
+        let reset = await BuiltInDanmakuEngine(http:http,cache:cache).load(media)
+        XCTAssertTrue(reset.isEmpty)
     }
     func testOfficialFallbackAndSegmentLoad() async throws {
         let engine = BuiltInDanmakuEngine(http:http,cache:cache)
@@ -215,13 +215,15 @@ final class V31Tests: XCTestCase {
         XCTAssertTrue(tracks.live.isEmpty)
     }
     func testSubtitleRankAndWarmMount() async throws {
-        XCTAssertGreaterThan(BuiltInSubtitleEngine.score("中英",ext:"srt"),BuiltInSubtitleEngine.score("简中",ext:"ass"))
-        XCTAssertGreaterThan(BuiltInSubtitleEngine.score("zh",ext:"ass"),BuiltInSubtitleEngine.score("zh",ext:"srt"))
+        XCTAssertGreaterThan(SubtitleLanguage.bilingual.score("中英",ext:"srt"),SubtitleLanguage.bilingual.score("简中",ext:"ass"))
+        XCTAssertGreaterThan(SubtitleLanguage.bilingual.score("zh",ext:"ass"),SubtitleLanguage.bilingual.score("zh",ext:"srt"))
         let item = Selection(movie:Movie(tmdb_id:1,media_type:"movie",title:"Prism"))
-        let client = BuiltInSubtitleEngine(api:service,http:http,cache:cache)
+        let client = BuiltInSubtitleEngine(openKey:"fixture",http:http,cache:cache)
         MockHTTP.reply = { req in
-            if req.url?.path.hasSuffix("/search") == true {
-                return Stub(#"{"items":[{"subtitle_id":"s1","title":"Prism","language":"zh","format":"srt","provider":"test","download_url":"/api/v1/subtitles/s1/download","is_bilingual":true}]}"#)
+            switch req.url?.path {
+            case "/api/v1/subtitles": return Stub(#"{"data":[{"attributes":{"language":"zh-cn","files":[{"file_name":"film.srt","file_id":1}]}}]}"#)
+            case "/api/v1/download": return Stub(#"{"link":"https://dl.opensubtitles.org/film.srt"}"#)
+            default: XCTAssertEqual(req.url?.host,"dl.opensubtitles.org")
             }
             return Stub("1\r\n00:00:00,000 --> 00:00:04,500\r\nPrism",["Content-Type":"text/srt"])
         }
@@ -229,6 +231,9 @@ final class V31Tests: XCTestCase {
         let subtitle = try XCTUnwrap(result)
         try subtitle.select { command in command.first == "sub-add" && command.last == "select" }
         XCTAssertNotNil(client.cached(item.key))
+        for mode in [SubtitleLanguage.bilingual,.english] {
+            XCTAssertNil(BuiltInSubtitleEngine(language:mode,cache:cache).cached(item.key))
+        }
     }
     func testSixOriginalShelvesAndRestrainedUnknownNames() {
         let names = ["正在热映","杜比精选","高分经典","热门剧集","动画","纪录片"]

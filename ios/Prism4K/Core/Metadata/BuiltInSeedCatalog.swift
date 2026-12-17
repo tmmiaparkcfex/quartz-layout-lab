@@ -1,7 +1,7 @@
 import Foundation
 
 // Original illustrated edition. Only exact, known filenames are resolved in
-// Bundle.main. No file URLs or paths supplied by the backend are ever opened.
+// Bundle.main. No file URLs or paths supplied by feeds are ever opened.
 enum BuiltInSeedCatalog {
     private static let rows: [(Int,String,String,String,Int,Double,[String])] = [
         (157336,"movie","星际穿越","Interstellar",2014,8.5,["科幻","冒险"]),
@@ -54,7 +54,7 @@ struct PublicDiscovery {
         let series = type == "tv"
         let query = ["type":type,"tag":"热门","sort":"recommend","page_limit":"20","page_start":"0"]
         guard let page = try? await http.json("https://movie.douban.com/j/search_subjects",query,
-            headers:["User-Agent":"Prism4K/3.3 (iPhone; iOS) URLSession"]) else { return nil }
+            headers:["User-Agent":"Prism4K/3.4 (iPhone; iOS) URLSession"]) else { return nil }
         var seen = Set<Int>()
         var items = [Movie]()
         for row in page.rows("subjects").prefix(20) {

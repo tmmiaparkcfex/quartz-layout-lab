@@ -6,21 +6,52 @@ import FoundationNetworking
 import CryptoKit
 #endif
 
+enum SubtitleLanguage: String, CaseIterable {
+    case chinese = "zh,chi,zho"
+    case bilingual = "zh,chi,zho,en,eng"
+    case english = "en,eng"
+
+    static var current: Self { preference(in:.standard) }
+    static func preference(in defaults: UserDefaults) -> Self {
+        Self(rawValue:defaults.string(forKey:"subtitle") ?? "") ?? .chinese
+    }
+    var title: String {
+        switch self {
+        case .chinese: "中文优先"
+        case .bilingual: "双语"
+        case .english: "英文"
+        }
+    }
+    var languages: String {
+        switch self {
+        case .chinese: "zh-cn,zh-tw"
+        case .bilingual: "zh-cn,zh-tw,en"
+        case .english: "en"
+        }
+    }
+    var shooterCode: String { self == .english ? "eng":"chn" }
+
+    func score(_ label: String,ext: String) -> Int {
+        let mixed = label.capture("双语|中英|简英|繁英|bilingual|chs.eng|zh.en") != nil
+        let traditional = label.capture("繁体|zh-tw|cht|zht") != nil
+        let chinese = traditional || label.capture("简|中|zh|chs|chi") != nil
+        let english = label.capture(#"\b(en|eng|english)\b|英"#) != nil
+        let rank: Int
+        if mixed { rank = self == .bilingual ? 400:200 }
+        else if chinese { rank = self == .english ? 0:(traditional ? 270:300) }
+        else if english { rank = self == .english ? 300:(self == .bilingual ? 100:0) }
+        else { rank = 50 } // Some hash matches have no description.
+        return rank == 0 ? 0 : rank + (ext == "ass" ? 10:0)
+    }
+}
+
 struct BuiltInSubtitleEngine {
-    var api: PrismAPI?
+    var language: SubtitleLanguage = .chinese
     var openKey = ""
     var http = EngineHTTP()
     var cache = EngineCache()
 
-    static func score(_ label: String,ext: String,bilingual: Bool = false) -> Int {
-        var rank = 0
-        if bilingual || label.capture("双语|中英|简英|繁英|bilingual|chs.eng|zh.en") != nil { rank = 400 }
-        else if label.capture("繁体|zh-tw|cht|tra|zht") != nil { rank = 200 }
-        else if label.capture("简|中|zh|chs|chi") != nil { rank = 300 }
-        else if label.capture("en|英") != nil { rank = 100 }
-        return rank + (ext == "ass" ? 10:0)
-    }
-    private func path(_ key: MediaKey,_ ext: String) -> String { "Subtitles/\(key.slot)/selected."+ext }
+    private func path(_ key: MediaKey,_ ext: String) -> String { "Subtitles/\(language.rawValue)/\(key.slot)/selected."+ext }
     func cached(_ key: MediaKey) -> SubtitleFile? {
         for ext in ["ass","srt"] {
             guard let data = try? Data(contentsOf:cache.url(path(key,ext))),
@@ -39,23 +70,10 @@ struct BuiltInSubtitleEngine {
         }
     }
     func warm(_ item: Selection,input: MediaInput? = nil,force: Bool = false) async -> SubtitleFile? {
+        guard item.movie.tmdb_id > 0, input?.file?.sequential != true, !Task.isCancelled else { return nil }
         if !force, let hit = cached(item.key) { return hit }
         var found: (Data,String)?
-        if let api, item.movie.tmdb_id > 0 {
-            // Only use the canonical TMDB title. Do not send filenames, paths, or credentials.
-            var clean = item
-            clean.movie.localID = nil
-            let service = SubtitleService(api:api,transport:http.transport)
-            found = await timed {
-                let rows = try await service.search(clean)
-                func rank(_ r: CloudSubtitle) -> Int { Self.score(r.language+r.title,ext:r.ext,bilingual:r.is_bilingual) }
-                for row in rows.sorted(by:{ rank($0) > rank($1) }).prefix(3) {
-                    if let file = try? await service.download(row) { return (try Data(contentsOf:file.path),row.ext) }
-                }
-                return nil
-            }
-        }
-        if found == nil, !openKey.isEmpty { found = await timed { try await openSubtitles(item) } }
+        if !openKey.isEmpty { found = await timed { try await openSubtitles(item) } }
         #if canImport(CryptoKit)
         if found == nil, let input { found = await timed { try await shooter(input,item.key) } }
         #endif
@@ -69,14 +87,21 @@ struct BuiltInSubtitleEngine {
     private func download(_ link: String,_ ext: String,domains: [String]) async throws -> (Data,String) {
         guard let u = BuiltInTVBoxImporter.webURL(link), u.scheme == "https", let host = u.host?.lowercased(),
               domains.contains(where:{ host == $0 || host.hasSuffix("."+$0) }) else { throw PrismError.denied }
-        let data = try await http.bytes(link,limit:SubtitleService.limit)
+        let reply = try await http.transport.send(URLRequest(url:u,timeoutInterval:4),limit:SubtitleService.limit)
+        let formats = ext == "ass" ? ["text/x-ssa","text/x-ass","application/x-ass"] : ["text/srt","application/x-subrip"]
+        guard reply.code == 200, let content = reply.response.value(forHTTPHeaderField:"Content-Type"),
+              let mime = content.split(separator:";").first?.trimmingCharacters(in:.whitespaces).lowercased(),
+              !content.contains("\r"), !content.contains("\n"),
+              (formats + ["text/plain","application/octet-stream"]).contains(mime)
+        else { throw PrismError.malformed }
+        let data = reply.data
         try SubtitleService.validate(data,ext:ext)
         return (data,ext)
     }
     private func openSubtitles(_ item: Selection) async throws -> (Data,String)? {
         let base = "https://api.opensubtitles.com/api/v1/"
-        let h = ["Api-Key":openKey,"User-Agent":"Prism4K v3.2"]
-        var q = ["query":item.key.title,"languages":"zh-cn,zh-tw,en"]
+        let h = ["Api-Key":openKey,"User-Agent":"Prism4K v3.4"]
+        var q = ["query":item.key.title,"languages":language.languages]
         if let season = item.season { q["season_number"] = String(season) }
         if let ep = item.episode { q["episode_number"] = String(ep.number) }
         if let y = item.movie.year { q["year"] = String(y) }
@@ -88,11 +113,11 @@ struct BuiltInSubtitleEngine {
                 let name = file.str("file_name")
                 let ext = (name as NSString).pathExtension.lowercased()
                 if ["ass","srt"].contains(ext), let id = Int(file.str("file_id")) {
-                    choices.append((Self.score(info.str("language")+" "+name,ext:ext),id,ext))
+                    choices.append((language.score(info.str("language")+" "+name,ext:ext),id,ext))
                 }
             }
         }
-        guard let best = choices.max(by:{ $0.0 < $1.0 }) else { return nil }
+        guard let best = choices.max(by:{ $0.0 < $1.0 }), best.0 > 0 else { return nil }
         let ticket = try await http.json(base+"download",headers:h,post:JSONSerialization.data(withJSONObject:["file_id":best.1]))
         return try await download(ticket.str("link"),best.2,domains:["opensubtitles.com","opensubtitles.org","opensubtitles.vip"])
     }
@@ -123,7 +148,7 @@ struct BuiltInSubtitleEngine {
         }
         var form = URLComponents()
         form.queryItems = [.init(name:"filehash",value:hashes.joined(separator:";")),.init(name:"pathinfo",value:key.title+".mkv"),
-                           .init(name:"format",value:"json"),.init(name:"lang",value:"chn")]
+                           .init(name:"format",value:"json"),.init(name:"lang",value:language.shooterCode)]
         var request = URLRequest(url:URL(string:"https://www.shooter.cn/api/subapi.php")!,timeoutInterval:4)
         request.httpMethod = "POST"
         request.httpBody = form.percentEncodedQuery?.data(using:.utf8)
@@ -134,10 +159,10 @@ struct BuiltInSubtitleEngine {
         for row in rows {
             for file in row.rows("Files") {
                 let ext = file.str("Ext").lowercased()
-                if ["ass","srt"].contains(ext) { choices.append((Self.score(row.str("Desc"),ext:ext),file.str("Link"),ext)) }
+                if ["ass","srt"].contains(ext) { choices.append((language.score(row.str("Desc"),ext:ext),file.str("Link"),ext)) }
             }
         }
-        guard let best = choices.max(by:{ $0.0 < $1.0 }) else { return nil }
+        guard let best = choices.max(by:{ $0.0 < $1.0 }), best.0 > 0 else { return nil }
         return try await download(best.1,best.2,domains:["shooter.cn","shooterapi.com"])
     }
     #endif

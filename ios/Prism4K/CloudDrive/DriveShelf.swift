@@ -6,6 +6,7 @@ struct DriveShelf {
     static let catalog = Drive.allCases.filter { $0 != .magnet }
     let required: Set<Drive>
     let visible: Bool
+    func displaysReclaimed(_ bytes: Int64) -> Bool { visible && bytes > 0 }
     var ordered: [Drive] {
         Self.catalog.filter(required.contains) + Self.catalog.filter { !required.contains($0) }
     }

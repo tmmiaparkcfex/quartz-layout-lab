@@ -4,26 +4,17 @@ struct BackupQueue {
     private(set) var remaining: [Candidate]
     private(set) var tried = [String]()
 
-    init(_ rows: [Candidate], bound: Set<Drive>, magnet: Bool, exclude: Set<String> = []) {
+    init(_ rows: [Candidate], bound: Set<Drive>, exclude: Set<String> = []) {
         var seen = exclude
-        var direct = [Candidate](), last = [Candidate]()
+        var direct = [Candidate]()
         for row in rows where !row.source_id.isEmpty && row.status != "dead" {
             guard row.spec?.verified == true, !seen.contains(row.source_id) else { continue }
-            if row.provider == .magnet {
-                guard magnet, (row.seeders ?? 0) >= 10,
-                      let uri = row.magnet_uri, uri.lowercased().hasPrefix("magnet:?"),
-                      URLComponents(string:uri)?.queryItems?.contains(where: {
-                          $0.name.lowercased() == "xt" && $0.value?.lowercased().hasPrefix("urn:btih:") == true
-                      }) == true else { continue }
-                last.append(row)
-            } else {
-                guard bound.contains(row.provider), let link = row.share_url, let url = URL(string: link),
-                      url.scheme == "https", url.user == nil, url.password == nil, url.host != nil else { continue }
-                direct.append(row)
-            }
+            guard row.provider != .magnet, bound.contains(row.provider), let link = row.share_url,
+                  let url = URL(string:link), url.scheme == "https", Endpoint.valid(url) else { continue }
+            direct.append(row)
             seen.insert(row.source_id)
         }
-        remaining = direct + last // backend order is authoritative inside each tier
+        remaining = direct
     }
     mutating func pop() -> Candidate? {
         guard !remaining.isEmpty else { return nil }

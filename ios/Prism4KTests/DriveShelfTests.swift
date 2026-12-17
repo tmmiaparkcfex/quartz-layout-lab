@@ -28,6 +28,16 @@ private struct GatewayReplay: HTTPTransport {
 }
 
 final class DriveShelfTests: XCTestCase {
+    func testProfileArchiveOnlyShowsRealReclaimedBytesWhenEnabled() {
+        let hidden = DriveShelf(subscriptions:[],bound:[])
+        XCTAssertFalse(hidden.displaysReclaimed(0))
+        XCTAssertFalse(hidden.displaysReclaimed(1024))
+        for shelf in [DriveShelf(subscriptions:[[]],bound:[]),DriveShelf(subscriptions:[],bound:[.openlist])] {
+            XCTAssertFalse(shelf.displaysReclaimed(-1))
+            XCTAssertFalse(shelf.displaysReclaimed(0))
+            XCTAssertTrue(shelf.displaysReclaimed(1))
+        }
+    }
     func testVisibilityAndStablePriority() throws {
         XCTAssertFalse(DriveShelf(subscriptions:[],bound:[]).visible)
         XCTAssertFalse(DriveShelf(subscriptions:[],bound:[.magnet]).visible)

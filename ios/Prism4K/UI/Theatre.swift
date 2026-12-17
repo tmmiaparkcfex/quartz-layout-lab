@@ -33,10 +33,10 @@ struct Theatre: View {
                 if let focus = app.detail { Detail(focus:focus,portal:portal).id(focus.key).transition(.opacity) }
             }
             .blur(radius:app.preview == nil ? 0:18)
-            .allowsHitTesting(app.preview == nil && !app.binding && !app.showService && !app.adding && !app.sourceGuide && app.playing == nil)
+            .allowsHitTesting(app.preview == nil && !app.binding && !app.showSettings && !app.adding && !app.sourceGuide && app.playing == nil)
             if let focus = app.preview { Peek(focus:focus,portal:portal) }
             if app.sourceGuide { SourceGuide().transition(.opacity) }
-            if app.showService { AdvancedServices().transition(.move(edge:.bottom)) }
+            if app.showSettings { MoreSettings().transition(.move(edge:.bottom)) }
             if app.adding { AddSource() }
             if app.binding { BindCard() }
             if let selection = app.playing {
@@ -63,15 +63,11 @@ private struct SourceGuide: View {
                     Button { app.sourceGuide = false } label: { Image(systemName:"xmark").iconButton() }
                         .accessibilityLabel("取消").accessibilityIdentifier("guideClose")
                 }
-                Text("目前只有影片资料。可以添加自己的片源，或连接影片服务。")
+                Text("当前仅展示影片资料，去片库添加 TVBox 订阅或媒体源即可播放")
                     .font(Ink.card).foregroundStyle(Ink.secondary)
-                Button { app.chooseSource(service:false) } label: {
+                Button { app.chooseSource() } label: {
                     Label("去片库添加来源",systemImage:"plus").cta()
                 }.accessibilityIdentifier("guideLibrary")
-                Button { app.chooseSource(service:true) } label: {
-                    Label("去我的连接影片服务",systemImage:"network")
-                        .font(Ink.card).frame(maxWidth:.infinity,minHeight:46).bubble()
-                }.accessibilityIdentifier("guideService")
             }.padding(20).pane(28,heavy:true).iridescent(28).padding(24)
         }.accessibilityAddTraits(.isModal)
     }

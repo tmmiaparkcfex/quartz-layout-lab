@@ -253,8 +253,7 @@ struct Finder: View {
                 loading = true
                 try? await Task.sleep(for:.milliseconds(260))
                 if Task.isCancelled { return }
-                var matches = (try? await app.backend?.search(q)) ?? []
-                if matches.isEmpty && !Task.isCancelled { matches = (try? await app.scraper.search(q)) ?? [] }
+                let matches = (try? await app.scraper.search(q)) ?? []
                 guard !Task.isCancelled else { return }
                 remote = matches
                 loading = false
@@ -299,6 +298,6 @@ struct Finder: View {
     private func source(_ m: Movie) -> String {
         if app.isSubscription(m) { return app.library[m.id]?.subscription?.live == true ? "直播":"TVBox" }
         if let row = app.library[m.id] { return app.connections.first { $0.id == row.source }?.label ?? "本地" }
-        return m.displaySource ?? (app.offline ? "影片资料":"在线片库")
+        return m.displaySource ?? "TMDB 资料"
     }
 }

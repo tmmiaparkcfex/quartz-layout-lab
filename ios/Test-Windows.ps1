@@ -60,7 +60,7 @@ if ($LASTEXITCODE) { throw 'XCTest failed' }
 $flags += @('-I', $out, '-L', $out, '-lPrismCloudDriveKit')
 $files = (Get-ChildItem Prism4K/Core/*.swift,Prism4K/CloudDrive/*.swift -Exclude Pan115.swift).FullName
 $files += (Get-ChildItem Prism4K/Core/*/*.swift).FullName
-$files += (Get-ChildItem Prism4K/Player/Stream.swift,Prism4K/Player/MagnetBridge.swift,Prism4K/Player/Subtitles.swift).FullName
+$files += (Get-ChildItem Prism4K/Player/Stream.swift,Prism4K/Player/Subtitles.swift).FullName
 swiftc @flags -enable-testing -emit-module -emit-module-path "$out\Prism4K.swiftmodule" -module-name Prism4K -emit-library $files -o "$out\Prism4K.dll"
 if ($LASTEXITCODE) { throw 'Swift library build failed' }
 # One XCTestCase class per test file. Keep the runner out of the iOS test target.
