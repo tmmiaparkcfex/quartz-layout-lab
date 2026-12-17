@@ -210,6 +210,10 @@ final class V33Tests: XCTestCase {
         let seed = BuiltInSeedCatalog.films
         XCTAssertEqual(Set(seed.map(\.id)).count,12)
         XCTAssertEqual(BuiltInSeedCatalog.names.count,12)
+        #if os(iOS) && !SWIFT_PACKAGE
+        let mark = try XCTUnwrap(UIImage(named:"TMDBMark"))
+        XCTAssertGreaterThan(mark.size.width,mark.size.height)
+        #endif
         XCTAssertTrue(seed.contains { $0.media_type == "tv" })
         for movie in seed {
             XCTAssertTrue(movie.referenceOnly && movie.year != nil && movie.rating != nil && movie.genres?.isEmpty == false)

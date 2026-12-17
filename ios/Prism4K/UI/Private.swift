@@ -144,8 +144,7 @@ struct AdvancedServices: View {
                             Button("保存弹幕服务") { save() }.padding(10).bubble()
                         }.padding(16).aurora(Ink.violet.opacity(0.52))
                         playback
-                        Text("Prism · 3.3  ｜  精选采用原创插画，评分为 TMDB 快照。This product uses the TMDB API but is not endorsed or certified by TMDB.")
-                            .font(.caption).foregroundStyle(Ink.secondary)
+                        credits
                     }.padding(.bottom,24).font(Ink.card)
                 }.scrollDismissesKeyboard(.interactively)
             }.padding(16).frame(maxHeight:680).background(Ink.black.opacity(0.75))
@@ -168,6 +167,16 @@ struct AdvancedServices: View {
             app.notice("服务设置已保存")
             Task { await app.refresh(); await app.refreshLibraries() }
         } catch { app.notice("钥匙串写入失败") }
+    }
+    private var credits: some View {
+        VStack(alignment:.leading,spacing:10) {
+            Text("关于 Prism · 3.3").font(Ink.section)
+            // Original, unaltered blue_short from https://www.themoviedb.org/about/logos-attribution
+            Image("TMDBMark").renderingMode(.original).resizable().scaledToFit().frame(width:108)
+                .accessibilityLabel("TMDB")
+            Text("离线精选使用 AI 创作的插画，非官方海报。评分为 TMDB 快照，片单不代表已取得播放来源。")
+            Text("This product uses the TMDB API but is not endorsed or certified by TMDB.")
+        }.font(.caption).foregroundStyle(Ink.secondary).padding(16).aurora(Ink.cyan.opacity(0.35))
     }
     private var playback: some View {
         VStack(spacing:16) {
