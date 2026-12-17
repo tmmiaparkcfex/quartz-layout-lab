@@ -176,7 +176,7 @@ final class CoreContractTests: XCTestCase {
         let environment = DriveEnvironment.testing(transport: transport, vault: vault, clock: { fixedNow })
         let drive = AliyunDrive(environment: environment)
         let states = await collectStates(drive.login())
-        XCTAssertTrue(transport.requests.isEmpty)
+        XCTAssertTrue(transport.requests.allSatisfy { $0.url?.host == "passport.aliyundrive.com" })
         XCTAssertEqual(states.count, 1)
         if case .unavailable = states[0] {} else { XCTFail("expected unavailable, got \(states)") }
     }

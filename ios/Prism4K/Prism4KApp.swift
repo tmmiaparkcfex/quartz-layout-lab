@@ -53,6 +53,7 @@ struct FocusCard {
     @Published var showSettings = false
     @Published var binding = false
     @Published var initialDrive: Drive?
+    @Published var pending: Selection?
     @Published var importNotice: String?
     @Published var watched = Set(UserDefaults.standard.stringArray(forKey:"watched") ?? [])
     @Published var drives = Drives.bound
@@ -342,7 +343,8 @@ struct FocusCard {
     private func localMatch(_ m: Movie, selection: Selection? = nil) -> Movie? {
         guard m.tmdb_id > 0 else { return nil }
         return library.values.lazy.filter {
-            $0.movie.tmdb_id == m.tmdb_id && $0.movie.media_type == m.media_type && $0.subscription?.drive == nil &&
+            $0.movie.tmdb_id == m.tmdb_id && $0.movie.media_type == m.media_type &&
+            ($0.subscription?.drive == nil || drives.contains($0.subscription!.drive!)) &&
             (selection?.episode == nil || ($0.movie.fileSeason == selection?.season && $0.movie.fileEpisode == selection?.episode?.number))
         }.map(\.movie).min { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
@@ -350,10 +352,6 @@ struct FocusCard {
         m.localID == nil && localMatch(m) == nil
     }
     func play(_ m: Movie, selection: Selection? = nil) {
-        if let subscription = library[m.id]?.subscription, let drive = subscription.drive {
-            notice(drive.name+" · 暂无分享接收权限，可从官方应用保存后导入",seconds:3)
-            return
-        }
         if m.localID == nil {
             if let local = localMatch(m,selection:selection) {
                 play(local,selection:selection.map { Selection(movie:local,season:$0.season,episode:$0.episode) })
@@ -361,6 +359,18 @@ struct FocusCard {
             return
         }
         let item = selection ?? resume(m) ?? Selection(movie:m).initialPart
+        if let local = library[m.id], case .share(let drive, _) = local.input,
+           local.backups.allSatisfy({ backup in
+               if case .share(let backupDrive, _) = backup { return backupDrive == drive }
+               return false
+           }), !drives.contains(drive) {
+            initialDrive = drive
+            pending = item
+            preview = nil
+            withAnimation(Motion.stage) { binding = true }
+            notice("请先扫码绑定 \(drive.name)")
+            return
+        }
         if item.episode != nil { switchPart(item); preview = nil; return }
         if m.media_type == "tv" && item.episode == nil { notice("暂无可播剧集"); return }
         Motion.cinemaStage.fire()

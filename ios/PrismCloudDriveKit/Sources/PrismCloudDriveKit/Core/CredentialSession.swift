@@ -60,7 +60,6 @@ public actor CredentialSession {
     }
 
     public func save(_ credential: DriveCredential) throws {
-        try Task.checkCancellation()
         let data = try JSONEncoder().encode(credential)
         try vault.write(data, key: key)
         cached = credential
@@ -68,7 +67,6 @@ public actor CredentialSession {
     }
 
     public func clear() {
-        inflight?.cancel()
         vault.delete(key)
         cached = nil
         loaded = true

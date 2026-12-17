@@ -88,12 +88,7 @@ struct BindCard: View {
                         ScrollView {
                             VStack(spacing:14) {
                                 if app.drives.contains(drive) { folders(drive) }
-                                else if drive.accessMode == .restricted {
-                                    Image(systemName:"lock.shield").font(.largeTitle).foregroundStyle(Ink.cyan).padding()
-                                    Text("尚未获得官方应用授权").font(Ink.section)
-                                    Text("暂不支持直接绑定。可在官方应用保存个人影片，再从「文件」或自己的 OpenList 导入。")
-                                        .foregroundStyle(Ink.secondary)
-                                } else { credentials(drive) }
+                                else { credentials(drive) }
                                 if !message.isEmpty { Text(message).font(.callout).foregroundStyle(Ink.gold) }
                                 if pending {
                                     HStack {
@@ -167,24 +162,26 @@ struct BindCard: View {
             Text("请在官方应用或授权页确认 · 等待授权结果").font(.caption)
         } else {
             VStack(alignment:.leading,spacing:12) {
-                if drive == .openlist {
-                    TextField("https://你的 OpenList 地址",text:$address).keyboardType(.URL)
+                if drive.accessMode == .qr {
+                    Text("官方二维码扫码登录，无需填写开发者 Client ID / Secret。").font(.caption).foregroundStyle(Ink.secondary)
+                } else if drive == .openlist {
+                    TextField("https:// 或局域网 http:// OpenList 地址",text:$address).keyboardType(.URL)
                         .padding(12).pane(14).accessibilityIdentifier("openListAddress")
-                }
-                if drive == .pan115 {
+                    TextField("账号",text:$clientID).padding(12).pane(14)
+                    SecureField("密码或 Token",text:$secret).padding(12).pane(14)
+                    Text("支持 HTTPS 与局域网 HTTP。密码仅用于本次登录。").font(.caption).foregroundStyle(Ink.secondary)
+                } else if drive == .pan115 {
                     TextField("115 AppID · 需官方获批",text:$clientID).keyboardType(.numberPad)
                         .padding(12).pane(14).accessibilityIdentifier("client115")
+                    Text("仅填写自己获批的官方应用配置。").font(.caption).foregroundStyle(Ink.secondary)
                 } else {
-                    TextField(drive == .openlist ? "账号":(drive == .baidu ? "AppKey":"Client ID"),text:$clientID)
-                        .padding(12).pane(14)
-                    SecureField(drive == .openlist ? "密码":(drive == .baidu ? "SecretKey":"Client Secret"),text:$secret)
-                        .padding(12).pane(14)
+                    TextField(drive == .baidu ? "AppKey":"Client ID",text:$clientID).padding(12).pane(14)
+                    SecureField(drive == .baidu ? "SecretKey":"Client Secret",text:$secret).padding(12).pane(14)
+                    Text("仅填写自己获批的官方应用配置。").font(.caption).foregroundStyle(Ink.secondary)
                 }
-                Text(drive == .openlist ? "仅连接自己信任的 HTTPS 网关。密码仅用于本次登录。" :
-                     "仅填写自己获批的官方应用配置。不读取网页会话，不接收分享或删除云端文件。")
-                    .font(.caption).foregroundStyle(Ink.secondary)
                 Button { login(drive) } label: {
-                    Text(drive.accessMode == .device ? "获取官方授权":"验证并绑定").cta()
+                    Text(drive.accessMode == .qr ? "获取官方二维码" :
+                         (drive.accessMode == .device ? "获取官方授权":"验证并绑定")).cta()
                 }.accessibilityIdentifier("startDriveLogin")
             }.autocorrectionDisabled().textInputAutocapitalization(.never).disabled(pending)
         }
@@ -250,16 +247,23 @@ struct BindCard: View {
         clientID = next == .pan115 ? Pan115Provider.appID:""
         address = ""; secret = ""
         withAnimation(Motion.liquid) { drive = next }
+        if let next, next.accessMode == .qr { login(next) }
     }
     private func close() {
         stop()
+        app.pending = nil
+        app.initialDrive = nil
         withAnimation(Motion.stage) { app.binding = false; app.drives = Drives.bound }
     }
     private func login(_ drive: Drive) {
         stop()
         let attempt: KitBridge
         do { attempt = try KitBridge.draft(drive,id:clientID,secret:secret,address:address) }
-        catch { message = "请核对官方应用配置或 HTTPS 网关地址和账号"; return }
+        catch {
+            message = drive.accessMode == .qr ? "扫码登录初始化失败，请重试" :
+                "请核对官方应用配置或 HTTPS / 局域网 HTTP 网关地址和账号"
+            return
+        }
         pending = true
         operation = Task {
             defer {
@@ -279,7 +283,13 @@ struct BindCard: View {
                         secret = ""
                         app.drives = Drives.bound
                         Motion.celebrate.fire()
-                        message = "请选择目录导入个人影片"
+                        if let next = app.pending {
+                            app.pending = nil
+                            close()
+                            withAnimation(Motion.stage) { app.playing = next }
+                        } else {
+                            message = "请选择目录导入个人影片"
+                        }
                     } catch { message = "授权未保存，请重试" }
                     return
                 }

@@ -313,7 +313,7 @@ final class Screenshots: XCTestCase {
         tap("advanced")
         XCTAssertTrue(element("expandDanmu").waitForExistence(timeout:6))
         XCTAssertTrue(app.staticTexts["播放与字幕"].exists)
-        XCTAssertTrue(app.staticTexts["关于 Prism · 3.4"].exists)
+        XCTAssertTrue(app.staticTexts["关于 Prism · 3.4.1"].exists)
         XCTAssertEqual(app.buttons["中文优先"].firstMatch.value as? String,"已选")
         XCTAssertFalse(element("danmuInput").exists)
         XCTAssertFalse(element("saveDanmu").exists)

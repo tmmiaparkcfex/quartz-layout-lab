@@ -35,7 +35,8 @@ final class AccountStore: @unchecked Sendable {
         guard let staged = draft.staged, try read(draft.drive) == nil,
               let data = try staged.read(draft.key),
               let credential = try? JSONDecoder().decode(DriveCredential.self,from:data),
-              !credential.accessToken.isEmpty, !credential.account.isEmpty, credential.cookie == nil,
+              !credential.account.isEmpty,
+              !credential.accessToken.isEmpty || !(credential.cookie ?? "").isEmpty,
               (credential.expiresAt ?? Date.distantFuture) > Date() else { throw PrismError.denied }
         var config = draft.config
         config.password = nil
@@ -121,32 +122,39 @@ final class KitBridge: AuthorizedDrive, @unchecked Sendable {
     static func draft(_ drive: Drive, id: String, secret: String, address: String,
                       transport: any HTTPTransport = URLSessionTransport()) throws -> KitBridge {
         let user = id.trimmingCharacters(in:.whitespacesAndNewlines)
+        let token = secret.trimmingCharacters(in:.whitespacesAndNewlines)
         var config = DriveConfiguration()
-        guard !user.isEmpty, user.utf8.count <= 256, secret.utf8.count <= 2048 else { throw PrismError.configuration }
+        guard user.utf8.count <= 256, secret.utf8.count <= 2048 else { throw PrismError.configuration }
         switch drive.accessMode {
         case .server:
-            guard let url = URL(string:address), Endpoint.valid(url), url.scheme == "https",
-                  url.query == nil, !secret.isEmpty else { throw PrismError.configuration }
+            guard let url = URL(string:address), Endpoint.valid(url), url.query == nil,
+                  url.scheme == "https" || (url.scheme == "http" && Endpoint.isLocal(url)),
+                  !user.isEmpty, !token.isEmpty else { throw PrismError.configuration }
             config.baseURL = url.absoluteString
             config.username = user
-            config.password = secret
+            config.password = token
+        case .qr:
+            if !user.isEmpty { config.clientID = user }
+            if !token.isEmpty { config.clientSecret = token }
         case .client, .device:
+            guard !user.isEmpty else { throw PrismError.configuration }
             config.clientID = user
             if drive == .pan115 {
                 guard Pan115Wire.validApp(user) else { throw PrismError.configuration }
             } else {
-                config.clientSecret = secret
+                config.clientSecret = token
                 _ = try config.requireClient()
             }
-        case .restricted: throw PrismError.unsupported
         }
+        config.shareReceiveEnabled = true
         return try KitBridge(drive,configuration:config,transport:transport)
     }
 
     fileprivate init(_ drive: Drive, configuration: DriveConfiguration, scope: ScopedVault? = nil,
                      transport: any HTTPTransport = URLSessionTransport()) throws {
-        guard drive.accessMode != .restricted, let id = PrismCloudDriveKit.Drive(rawValue:drive.rawValue),
-              !configuration.shareReceiveEnabled else { throw PrismError.configuration }
+        guard let id = PrismCloudDriveKit.Drive(rawValue:drive.rawValue) else {
+            throw PrismError.configuration
+        }
         let vault: any CredentialVault
         if let scope { vault = scope; staged = nil }
         else { let temp = MemoryCredentialVault(); staged = temp; vault = temp }
@@ -227,7 +235,11 @@ final class KitBridge: AuthorizedDrive, @unchecked Sendable {
 
     func stream(_ file: String) async throws -> (DirectStreamTicket,Date) {
         let ticket = try await checked { try await self.browser.directStreamURL(fileID:file) }
-        guard Endpoint.valid(ticket.url), ticket.url.scheme == "https", ticket.expiresAt > Date() else {
+        let localOpenList = drive == .openlist && ticket.url.scheme?.lowercased() == "http"
+            && Endpoint.isLocal(ticket.url)
+        guard Endpoint.valid(ticket.url),
+              ticket.url.scheme?.lowercased() == "https" || localOpenList,
+              ticket.expiresAt > Date() else {
             throw PrismError.denied
         }
         var fields = ticket.headers
@@ -235,19 +247,100 @@ final class KitBridge: AuthorizedDrive, @unchecked Sendable {
             guard !Endpoint.isLocal(ticket.url) else { throw PrismError.denied }
             fields = RangedHTTP.publicHeaders(fields)
         }
-        return (DirectStreamTicket(url:ticket.url,headers:fields),ticket.expiresAt)
+        return (DirectStreamTicket(url:ticket.url,headers:fields,allowLocalHTTP:localOpenList),ticket.expiresAt)
     }
 
-    /// No grant for share transfer, exclusive creation or conditional remote
-    /// deletion. Do not equate personal file access with ownership. Personal
-    /// items never enter AutoCache; its receipt/ledger path stays separate.
+    /// Share transfer uses the Kit's own receipt/ledger path. Only the
+    /// `.Prism4K_AutoCache` folder may be created; deletion stays single-file
+    /// and conditional on a fresh receipt match.
     func renew() async throws { try await checked { try await self.client.renew() } }
-    func list(_ share: DriveShare, folder: String?, page: String?) async throws -> ShareResult { throw PrismError.unsupported }
-    func folder(named: String, create: Bool) async throws -> CacheRoot { throw PrismError.unsupported }
-    func receive(_ share: DriveShare, file: ShareEntry, root: CacheRoot, nonce: UUID) async throws -> CloudFileHandle { throw PrismError.unsupported }
-    func receipt(_ file: CloudFileHandle) async throws -> CloudFileHandle { throw PrismError.denied }
-    func original(_ file: CloudFileHandle) async throws -> DirectStreamTicket { throw PrismError.denied }
-    func removeIfUnchanged(_ receipt: CloudFileHandle, purgeOnlyThisEntry: Bool) async throws -> Bool { false }
+
+    func list(_ share: DriveShare, folder: String?, page: String?) async throws -> ShareResult {
+        let kitShare = try kitShare(share)
+        let result = try await checked {
+            try await self.client.list(kitShare, folder: folder, page: page)
+        }
+        switch result {
+        case .available(let page):
+            return .available(SharePage(entries: page.entries.map {
+                ShareEntry(id: $0.id, name: $0.name, bytes: $0.bytes, folder: $0.folder)
+            }, nextPage: page.nextPage))
+        case .revoked: return .revoked
+        case .expired: return .expired
+        }
+    }
+
+    func folder(named name: String, create: Bool) async throws -> CacheRoot {
+        guard name == AutoCache.folderName else { throw PrismError.denied }
+        let root = try await checked {
+            try await self.client.folder(named: name, create: create)
+        }
+        return CacheRoot(account: root.account, folder: root.folder)
+    }
+
+    func receive(_ share: DriveShare, file: ShareEntry, root: CacheRoot, nonce: UUID) async throws -> CloudFileHandle {
+        guard root.valid, file.bytes > 0, !file.folder else { throw PrismError.denied }
+        let kitShare = try kitShare(share)
+        let kitFile = PrismCloudDriveKit.ShareEntry(id: file.id, name: file.name, bytes: file.bytes, folder: file.folder)
+        let kitRoot = PrismCloudDriveKit.CacheRoot(account: root.account, folder: root.folder)
+        let handle = try await checked {
+            try await self.client.receive(kitShare, file: kitFile, root: kitRoot, nonce: nonce)
+        }
+        guard let mapped = KitBridge.map(handle), mapped.drive == drive else { throw PrismError.denied }
+        return mapped
+    }
+
+    func receipt(_ file: CloudFileHandle) async throws -> CloudFileHandle {
+        let kitFile = try kitHandle(file)
+        let handle = try await checked { try await self.client.receipt(kitFile) }
+        guard let mapped = KitBridge.map(handle), mapped.drive == drive else { throw PrismError.denied }
+        return mapped
+    }
+
+    func original(_ file: CloudFileHandle) async throws -> DirectStreamTicket {
+        let kitFile = try kitHandle(file)
+        let ticket = try await checked { try await self.client.original(kitFile) }
+        let local = drive == .openlist && ticket.url.scheme?.lowercased() == "http"
+            && Endpoint.isLocal(ticket.url)
+        guard Endpoint.valid(ticket.url),
+              ticket.url.scheme?.lowercased() == "https" || local else {
+            throw PrismError.denied
+        }
+        return DirectStreamTicket(url: ticket.url, headers: ticket.headers, allowLocalHTTP: local)
+    }
+
+    func removeIfUnchanged(_ receipt: CloudFileHandle, purgeOnlyThisEntry: Bool) async throws -> Bool {
+        let kitFile = try kitHandle(receipt)
+        guard let root = try? await folder(named: AutoCache.folderName, create: false),
+              root.valid, root.account == receipt.account, root.folder == receipt.folderID,
+              try await self.receipt(receipt) == receipt else { return false }
+        return try await checked {
+            try await self.client.removeIfUnchanged(kitFile, purgeOnlyThisEntry: purgeOnlyThisEntry)
+        }
+    }
+
+    private func kitShare(_ share: DriveShare) throws -> PrismCloudDriveKit.DriveShare {
+        guard share.drive == drive, let id = PrismCloudDriveKit.Drive(rawValue: drive.rawValue) else {
+            throw PrismError.denied
+        }
+        return try PrismCloudDriveKit.DriveShare(drive: id, code: share.code, password: share.password)
+    }
+
+    private func kitHandle(_ file: CloudFileHandle) throws -> PrismCloudDriveKit.CloudFileHandle {
+        guard file.drive == drive, let id = PrismCloudDriveKit.Drive(rawValue: drive.rawValue) else {
+            throw PrismError.denied
+        }
+        return PrismCloudDriveKit.CloudFileHandle(drive: id, account: file.account, folderID: file.folderID,
+                                                  fileID: file.fileID, bytes: file.bytes, revision: file.revision,
+                                                  creationNonce: file.creationNonce)
+    }
+
+    private static func map(_ file: PrismCloudDriveKit.CloudFileHandle) -> CloudFileHandle? {
+        guard let id = Drive(rawValue: file.drive.rawValue) else { return nil }
+        return CloudFileHandle(drive: id, account: file.account, folderID: file.folderID,
+                               fileID: file.fileID, bytes: file.bytes, revision: file.revision,
+                               creationNonce: file.creationNonce)
+    }
 }
 
 /// Never persist a signed URL. Renew before expiration, including long seeks.

@@ -665,7 +665,7 @@ final class ProviderReplayTests: XCTestCase {
         XCTAssertEqual(saved?.account, "xl-user")
         let deviceRequest = mock.requests.first { $0.url?.path.hasSuffix("/v1/auth/device/code") == true }!
         let body = bodyText(deviceRequest)
-        XCTAssertTrue(body.contains("client_id=fixture-Xunlei"))
+        XCTAssertTrue(body.contains("client_id=XW5SkOhLDjnOZP7J"))
         XCTAssertTrue(body.contains("scope=profile"))
     }
 
@@ -731,6 +731,6 @@ final class ProviderReplayTests: XCTestCase {
         XCTAssertEqual(saved?.account, "pp-user")
         let deviceRequest = mock.requests.first { $0.url?.path.hasSuffix("/v1/auth/device/code") == true }!
         XCTAssertEqual(deviceRequest.url?.host, "user.mypikpak.com")
-        XCTAssertTrue(bodyText(deviceRequest).contains("client_id=fixture-PikPak"))
+        XCTAssertTrue(bodyText(deviceRequest).contains("client_id=YUMx5nI8ZU8Ap8pm"))
     }
 }

@@ -10,6 +10,7 @@ struct DirectStreamTicket {
     let url: URL
     var headers: [String:String] = [:]
     var ownedFile: CloudFileHandle?
+    var allowLocalHTTP = false
 }
 
 enum RangedHTTP {
@@ -34,7 +35,9 @@ enum RangedHTTP {
         for hop in 0...5 {
             try Task.checkCancellation()
             guard Endpoint.valid(url), seen.insert(url.standardized.absoluteString).inserted else { throw PrismError.denied }
-            guard url.scheme?.lowercased() == "https" else { throw PrismError.denied }
+            let allowedScheme = url.scheme?.lowercased() == "https" ||
+                (ticket.allowLocalHTTP && url.scheme?.lowercased() == "http" && Endpoint.isLocal(url))
+            guard allowedScheme else { throw PrismError.denied }
             var request = URLRequest(url:url)
             for (key,value) in headers {
                 guard !key.contains("\r"), !key.contains("\n"), !value.contains("\r"), !value.contains("\n"),
@@ -50,7 +53,9 @@ enum RangedHTTP {
                 guard hop < 5, let location = result.response.value(forHTTPHeaderField:"Location"),
                       !location.isEmpty, !location.contains("\\"),
                       let next = URL(string:location,relativeTo:url)?.absoluteURL,
-                      Endpoint.valid(next), next.scheme?.lowercased() == "https" else { throw PrismError.denied }
+                      Endpoint.valid(next),
+                      next.scheme?.lowercased() == "https" ||
+                        (ticket.allowLocalHTTP && next.scheme?.lowercased() == "http" && Endpoint.isLocal(next)) else { throw PrismError.denied }
                 if !Endpoint.sameOrigin(url,next) {
                     guard !Endpoint.isLocal(next) else { throw PrismError.denied }
                     // An allow-list, not a deny-list. Even a bounce to the original

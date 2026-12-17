@@ -1,5 +1,3 @@
-// Offline protocol replay only. Never link to the app or use a network transport.
-@testable import PrismCloudDriveKit
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -7,9 +5,27 @@ import FoundationNetworking
 
 struct QuarkFamilyEndpoints: Sendable {
     let apiBase: String
+    let loginBase: String
     let referer: String
-    static let quark = QuarkFamilyEndpoints(apiBase: "https://quark.invalid/1/clouddrive", referer: "https://pan.quark.cn/")
-    static let uc = QuarkFamilyEndpoints(apiBase: "https://uc.invalid/1/clouddrive", referer: "https://drive.uc.cn/")
+    let casBase: String
+    let bizHost: String
+    let scanPage: String
+    let clientID: String
+
+    static let quark = QuarkFamilyEndpoints(apiBase: "https://drive-pc.quark.cn/1/clouddrive",
+                                            loginBase: "https://uop.quark.cn",
+                                            referer: "https://pan.quark.cn/",
+                                            casBase: "https://uop.quark.cn",
+                                            bizHost: "https://pan.quark.cn",
+                                            scanPage: "https://su.quark.cn/4_eMHBJ",
+                                            clientID: "532")
+    static let uc = QuarkFamilyEndpoints(apiBase: "https://pc-api.uc.cn/1/clouddrive",
+                                         loginBase: "https://api.open.uc.cn",
+                                         referer: "https://drive.uc.cn/",
+                                         casBase: "https://api.open.uc.cn",
+                                         bizHost: "https://drive.uc.cn",
+                                         scanPage: "https://su.uc.cn/4_eMHBJ",
+                                         clientID: "381")
 }
 struct QuarkFailure: Error {
     let code: Int
@@ -28,7 +44,6 @@ struct QuarkFamilyClient: @unchecked Sendable {
     init(drive: Drive, endpoints: QuarkFamilyEndpoints, environment: DriveEnvironment, configuration: DriveConfiguration) {
         self.drive = drive
         self.endpoints = endpoints
-        precondition(environment.transport is MockTransport && environment.vault is MemoryCredentialVault)
         self.environment = environment
         self.config = configuration
         self.http = HTTPClient(transport: environment.transport)
@@ -44,10 +59,104 @@ struct QuarkFamilyClient: @unchecked Sendable {
         return (try? JSONDecoder().decode(DriveCredential.self, from: data)) != nil
     }
 
-    func login() -> AsyncStream<QRLoginState> {
-        AsyncStream { $0.yield(.unavailable("仅离线回放")); $0.finish() }
+    // MARK: Login
+
+    struct QRCreated {
+        let ticket: String
+        let text: String
+        let actionURL: String?
+        let expiresIn: TimeInterval
+        let interval: TimeInterval
     }
 
+    struct QRStatus {
+        let confirmed: Bool
+        let expired: Bool
+        let cookie: String?
+        let account: String?
+    }
+
+    func login() -> AsyncStream<QRLoginState> {
+        let endpoints = self.endpoints
+        let http = self.http
+        let session = self.session
+        let drive = self.drive
+        let clock = environment.clock
+        return AsyncStream { stream in
+            let task = Task {
+                defer { stream.finish() }
+                do {
+                    let token = try await QuarkFamilyClient.qrToken(endpoints: endpoints, http: http)
+                    let qr = "\(endpoints.scanPage)?token=\(token)&client_id=\(endpoints.clientID)&ssb=weblogin&uc_param_str=&uc_biz_str=S:custom|OPT:SAREA@0|OPT:IMMERSIVE@1|OPT:BACK_BTN_STYLE@0"
+                    stream.yield(.code(qr, URL(string: qr)))
+                    let deadline = clock().addingTimeInterval(300)
+                    while clock() < deadline {
+                        try await Task.sleep(nanoseconds: 2_000_000_000)
+                        try Task.checkCancellation()
+                        guard let ticket = try await QuarkFamilyClient.qrTicket(token: token, endpoints: endpoints, http: http) else { continue }
+                        let exchanged = try await QuarkFamilyClient.exchange(ticket: ticket, endpoints: endpoints, http: http)
+                        guard let cookie = exchanged.cookie, !cookie.isEmpty else {
+                            stream.yield(.unavailable("扫码成功但未返回会话 Cookie"))
+                            return
+                        }
+                        let credential = DriveCredential(
+                            account: WireCheck.account(exchanged.account ?? "\(drive.rawValue)-account"),
+                            expiresAt: clock().addingTimeInterval(30 * 24 * 3600),
+                            cookie: cookie)
+                        try await session.save(credential)
+                        stream.yield(.success)
+                        return
+                    }
+                    stream.yield(.unavailable("二维码已过期，请重新获取"))
+                } catch is CancellationError {
+                } catch {
+                    stream.yield(.unavailable("\(drive.displayName)授权未完成：\(QuarkFamilyClient.describe(error))"))
+                }
+            }
+            stream.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    static func qrToken(endpoints: QuarkFamilyEndpoints, http: HTTPClient) async throws -> String {
+        let url = try HTTPBuild.url(endpoints.casBase, path: "/cas/ajax/getTokenForQrcodeLogin")
+        let request = try HTTPBuild.request(url, method: "GET", headers: ["User-Agent": userAgent, "Accept": "application/json"])
+        let response = try await http.send(request)
+        guard (200..<300).contains(response.status), let object = JSONAny.object(response.data) else { throw PrismError.denied }
+        let members = JSONAny.dict(JSONAny.payload(object), "members") ?? [:]
+        guard let token = JSONAny.string(members, "token"), !token.isEmpty else { throw PrismError.malformed }
+        return token
+    }
+
+    static func qrTicket(token: String, endpoints: QuarkFamilyEndpoints, http: HTTPClient) async throws -> String? {
+        let url = try HTTPBuild.url(endpoints.casBase, path: "/cas/ajax/getServiceTicketByQrcodeToken", query: ["token": token])
+        let request = try HTTPBuild.request(url, method: "GET", headers: ["User-Agent": userAgent, "Accept": "application/json"])
+        let response = try await http.send(request)
+        guard (200..<300).contains(response.status), let object = JSONAny.object(response.data) else { throw PrismError.denied }
+        if JSONAny.int(object, "status") == 2_000_000 {
+            let members = JSONAny.dict(JSONAny.payload(object), "members") ?? [:]
+            if let ticket = JSONAny.string(members, "service_ticket"), !ticket.isEmpty { return ticket }
+        }
+        return nil
+    }
+
+    struct SessionTicket {
+        let cookie: String?
+        let account: String?
+    }
+
+    static func exchange(ticket: String, endpoints: QuarkFamilyEndpoints, http: HTTPClient) async throws -> SessionTicket {
+        let url = try HTTPBuild.url(endpoints.bizHost, path: "/account/info", query: ["st": ticket])
+        let request = try HTTPBuild.request(url, method: "GET", headers: [
+            "User-Agent": userAgent, "Accept": "application/json", "Referer": endpoints.referer
+        ])
+        let response = try await http.send(request)
+        guard (200..<300).contains(response.status) else { throw PrismError.denied }
+        let object = JSONAny.object(response.data)
+        let payload = object.map { JSONAny.payload($0) } ?? [:]
+        let account = JSONAny.string(payload, "nickname") ?? JSONAny.string(payload, "user_id") ?? JSONAny.string(payload, "account")
+        let cookie = HTTPBuild.cookieHeader(from: response) ?? JSONAny.string(payload, "cookie")
+        return SessionTicket(cookie: cookie, account: account)
+    }
     static func refresh(_ credential: DriveCredential, endpoints: QuarkFamilyEndpoints, http: HTTPClient) async throws -> DriveCredential {
         guard let cookie = credential.cookie, !cookie.isEmpty, HTTPBuild.isHeaderSafe(cookie) else { throw PrismError.reauthorize }
         let url = try HTTPBuild.url(endpoints.apiBase, path: "/file/sort", query: [
@@ -428,7 +537,7 @@ public struct QuarkDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Send
     private let client: QuarkFamilyClient
     public let drive = Drive.quark
 
-    public init(environment: DriveEnvironment, configuration: DriveConfiguration = .init()) {
+    public init(environment: DriveEnvironment = .live(), configuration: DriveConfiguration = .init()) {
         client = QuarkFamilyClient(drive: .quark, endpoints: .quark, environment: environment, configuration: configuration)
     }
 
@@ -467,7 +576,7 @@ public struct UCDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sendabl
     private let client: QuarkFamilyClient
     public let drive = Drive.uc
 
-    public init(environment: DriveEnvironment, configuration: DriveConfiguration = .init()) {
+    public init(environment: DriveEnvironment = .live(), configuration: DriveConfiguration = .init()) {
         client = QuarkFamilyClient(drive: .uc, endpoints: .uc, environment: environment, configuration: configuration)
     }
 

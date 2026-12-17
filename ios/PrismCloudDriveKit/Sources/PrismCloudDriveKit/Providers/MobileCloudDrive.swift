@@ -1,5 +1,3 @@
-// Offline protocol replay only. Never link to the app or use a network transport.
-@testable import PrismCloudDriveKit
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -18,8 +16,7 @@ public struct MobileCloudDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecke
     private let http: HTTPClient
     private let session: CredentialSession
 
-    public init(environment: DriveEnvironment, configuration: DriveConfiguration = .init()) {
-        precondition(environment.transport is MockTransport && environment.vault is MemoryCredentialVault)
+    public init(environment: DriveEnvironment = .live(), configuration: DriveConfiguration = .init()) {
         self.environment = environment
         self.config = configuration
         let base = (configuration.baseURL?.isEmpty == false ? configuration.baseURL! : MobileCloudDrive.defaultBase)
@@ -64,7 +61,8 @@ public struct MobileCloudDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecke
     static let mcloudChannel = "1000101"
     static let mcloudVersion = "7.18.3"
     static let mcloudRoute = "001"
-    static let mcloudAppChannel = "fixture"
+    static let mcloudAppChannel = "10000034"
+    static let mcloudAESKey = "qPqDw263XgFgL3u8"
     static let alphanumerics = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
 
     public func login() -> AsyncStream<QRLoginState> {
@@ -125,7 +123,7 @@ public struct MobileCloudDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecke
 
     static func pollQR(id: String, visitorId: String, http: HTTPClient,
                        clock: @escaping @Sendable () -> Date) async throws -> QRStatus {
-        let secinfo = "fixture"
+        let secinfo = SHA1.hex(SHA1.hash(Data(("fetion.com.cn:" + id).utf8))).uppercased()
         let body = "{\"msisdn\":\"\",\"random\":\"\",\"dycpwd\":\"\(id)\",\"cpid\":292,\"clienttype\":670,\"version\":\"mCloud_4.3.0_536\",\"pintype\":21,\"secinfo\":\"\(secinfo)\",\"verType\":2,\"loginMode\":\"0\",\"extInfo\":{\"ifOpenAccount\":\"0\"}}"
         let timestamp = dateFormatter().string(from: clock())
         let nonce = randomString(16)
@@ -165,7 +163,7 @@ public struct MobileCloudDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecke
                 ?? JSONAny.string(payload, "encryptAccount").flatMap(decodeBase64String)
             return QRStatus(confirmed: true, expired: false, token: token, refreshToken: nil,
                             expiresIn: 30 * 24 * 3600, account: account,
-                            cookie: nil)
+                            cookie: HTTPBuild.cookieHeader(from: response))
         }
         let code = JSONAny.string(object, "code") ?? ""
         if ["200059541", "200059548", ""].contains(code) {
@@ -181,12 +179,28 @@ public struct MobileCloudDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecke
 
     static func decodePayload(_ object: [String: Any]) -> [String: Any]? {
         if let payload = object["data"] as? [String: Any] { return payload }
-        return nil
+        guard let text = object["data"] as? String, !text.isEmpty,
+              let encrypted = hexData(text),
+              let plain = AES128ECB.decrypt(encrypted, key: Data(mcloudAESKey.utf8)) else { return nil }
+        return JSONAny.object(plain)
     }
 
     static func decodeBase64String(_ value: String) -> String? {
         guard let data = Data(base64Encoded: value) else { return nil }
         return String(data: data, encoding: .utf8)
+    }
+
+    static func hexData(_ text: String) -> Data? {
+        guard text.count % 2 == 0 else { return nil }
+        var data = Data(capacity: text.count / 2)
+        var index = text.startIndex
+        while index < text.endIndex {
+            let next = text.index(index, offsetBy: 2)
+            guard let byte = UInt8(String(text[index..<next]), radix: 16) else { return nil }
+            data.append(byte)
+            index = next
+        }
+        return data
     }
 
     static func signature(dataString: String, timestamp: String, nonce: String) -> String {

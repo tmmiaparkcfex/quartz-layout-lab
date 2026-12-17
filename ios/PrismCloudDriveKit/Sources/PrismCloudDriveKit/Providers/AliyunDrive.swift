@@ -8,7 +8,7 @@ public struct AliyunDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
     public let drive = Drive.aliyun
     public static let userAgent = "Prism4K/3.3 (iPhone; iOS 17) PrismCloudDriveKit"
     static let apiBase = "https://openapi.alipan.com"
-    static let scope = "user:base,file:all:read"
+    static let scope = "user:base,file:all:read,file:all:write"
 
     private let config: DriveConfiguration
     private let environment: DriveEnvironment
@@ -46,28 +46,31 @@ public struct AliyunDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
             let task = Task {
                 defer { stream.finish() }
                 do {
-                    let client = try config.requireClient()
-                    let device = try await AliyunDrive.deviceCode(client: client, http: http)
-                    stream.yield(.code(device.user_code, URL(string: device.verification_uri_complete ?? device.verification_uri)))
-                    let deadline = clock().addingTimeInterval(TimeInterval(min(900, device.expires_in)))
-                    let interval = min(60, max(device.interval ?? 5, 1))
-                    while clock() < deadline {
-                        try await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000_000)
-                        try Task.checkCancellation()
-                        guard let token = try await AliyunDrive.pollToken(device.device_code, client: client, http: http) else { continue }
-                        let info = try await AliyunDrive.userInfo(token: token.access_token, http: http)
-                        let credential = DriveCredential(
-                            account: WireCheck.account(info.user_id ?? ""),
-                            accessToken: token.access_token,
-                            refreshToken: token.refresh_token,
-                            expiresAt: clock().addingTimeInterval(TimeInterval(token.expires_in)),
-                            extras: ["drive_id": info.default_drive_id]
-                        )
-                        try await session.save(credential)
-                        stream.yield(.success)
+                    if let client = try? config.requireClient(),
+                       let device = try? await AliyunDrive.deviceCode(client: client, http: http) {
+                        stream.yield(.code(device.user_code, URL(string: device.verification_uri_complete ?? device.verification_uri)))
+                        let deadline = clock().addingTimeInterval(TimeInterval(device.expires_in))
+                        let interval = max(device.interval ?? 5, 1)
+                        while clock() < deadline {
+                            try await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000_000)
+                            try Task.checkCancellation()
+                            guard let token = try await AliyunDrive.pollToken(device.device_code, client: client, http: http) else { continue }
+                            let info = try await AliyunDrive.userInfo(token: token.access_token, http: http)
+                            let credential = DriveCredential(
+                                account: WireCheck.account(info.user_id ?? ""),
+                                accessToken: token.access_token,
+                                refreshToken: token.refresh_token,
+                                expiresAt: clock().addingTimeInterval(TimeInterval(token.expires_in)),
+                                extras: ["drive_id": info.default_drive_id]
+                            )
+                            try await session.save(credential)
+                            stream.yield(.success)
+                            return
+                        }
+                        stream.yield(.unavailable("阿里云盘二维码已过期，请重新获取"))
                         return
                     }
-                    stream.yield(.unavailable("阿里云盘二维码已过期，请重新获取"))
+                    try await AliyunDrive.passportLogin(stream: stream, http: http, session: session, clock: clock)
                 } catch is CancellationError {
                 } catch {
                     stream.yield(.unavailable("阿里云盘授权未完成：\(AliyunDrive.describe(error))"))
@@ -75,6 +78,83 @@ public struct AliyunDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
             }
             stream.onTermination = { _ in task.cancel() }
         }
+    }
+
+    private static func passportLogin(stream: AsyncStream<QRLoginState>.Continuation,
+                                      http: HTTPClient, session: CredentialSession,
+                                      clock: @escaping @Sendable () -> Date) async throws {
+        let baseQuery = [
+            "appName": "aliyun_drive", "fromSite": "52", "appEntrance": "web",
+            "isMobile": "false", "lang": "zh_CN", "returnUrl": "", "bizParams": "", "_bx-v": "2.5.3"
+        ]
+        let generateURL = try HTTPBuild.url("https://passport.aliyundrive.com/newlogin/qrcode/generate.do",
+                                            query: baseQuery)
+        let genRequest = try HTTPBuild.request(generateURL, method: "GET", headers: [
+            "User-Agent": userAgent, "Accept": "application/json"
+        ])
+        let genResponse = try await http.send(genRequest)
+        guard (200..<300).contains(genResponse.status), let genObject = JSONAny.object(genResponse.data),
+              let content = JSONAny.dict(genObject, "content"),
+              let data = JSONAny.dict(content, "data"),
+              let t = JSONAny.string(data, "t"), let ck = JSONAny.string(data, "ck"),
+              let codeContent = JSONAny.string(data, "codeContent"), !codeContent.isEmpty else {
+            throw PrismError.denied
+        }
+        stream.yield(.code(codeContent, URL(string: codeContent)))
+        let deadline = clock().addingTimeInterval(300)
+        while clock() < deadline {
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            try Task.checkCancellation()
+            var query = baseQuery
+            query["t"] = t
+            query["ck"] = ck
+            let queryURL = try HTTPBuild.url("https://passport.aliyundrive.com/newlogin/qrcode/query.do",
+                                             query: query)
+            let request = try HTTPBuild.request(queryURL, method: "GET", headers: [
+                "User-Agent": userAgent, "Accept": "application/json"
+            ])
+            let response = try await http.send(request)
+            guard (200..<300).contains(response.status), let object = JSONAny.object(response.data),
+                  let content = JSONAny.dict(object, "content"),
+                  let data = JSONAny.dict(content, "data") else {
+                throw PrismError.denied
+            }
+            if let bizExt = JSONAny.string(data, "bizExt"), !bizExt.isEmpty,
+               let decoded = decodeBizExt(bizExt) {
+                let token = JSONAny.string(decoded, "accessToken") ?? JSONAny.string(decoded, "access_token")
+                let refresh = JSONAny.string(decoded, "refreshToken") ?? JSONAny.string(decoded, "refresh_token")
+                let userId = JSONAny.string(decoded, "userId") ?? JSONAny.string(decoded, "user_id") ?? "aliyun-account"
+                let driveId = JSONAny.string(decoded, "defaultDriveId") ?? JSONAny.string(decoded, "default_drive_id") ?? ""
+                guard let token, !token.isEmpty else { throw PrismError.malformed }
+                let credential = DriveCredential(
+                    account: WireCheck.account(userId),
+                    accessToken: token,
+                    refreshToken: refresh,
+                    expiresAt: clock().addingTimeInterval(7200),
+                    extras: driveId.isEmpty ? [:] : ["drive_id": driveId]
+                )
+                try await session.save(credential)
+                stream.yield(.success)
+                return
+            }
+            let status = JSONAny.string(data, "qrCodeStatus") ?? ""
+            if status == "EXPIRED" || status == "CANCELED" { throw PrismError.reauthorize }
+        }
+        throw PrismError.reauthorize
+    }
+
+    private static func decodeBizExt(_ text: String) -> [String: Any]? {
+        guard let data = base64Data(text) else { return nil }
+        if let object = JSONAny.object(data) { return object }
+        if let nested = String(data: data, encoding: .utf8), let inner = base64Data(nested),
+           let object = JSONAny.object(inner) { return object }
+        return nil
+    }
+
+    private static func base64Data(_ text: String) -> Data? {
+        var value = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while value.count % 4 != 0 { value.append("=") }
+        return Data(base64Encoded: value)
     }
 
     public func renew() async throws { _ = try await session.refreshNow() }

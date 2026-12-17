@@ -17,11 +17,16 @@ struct DriveShelf {
 
     private static let domains: [String:Drive] = [
         "www.aliyundrive.com":.aliyun, "aliyundrive.com":.aliyun, "www.alipan.com":.aliyun, "alipan.com":.aliyun,
-        "pan.quark.cn":.quark, "115.com":.pan115, "115cdn.com":.pan115, "anxia.com":.pan115,
-        "pan.baidu.com":.baidu, "yun.139.com":.mobile_cloud, "caiyun.139.com":.mobile_cloud,
-        "cloud.189.cn":.tianyi_cloud, "123pan.com":.pan123, "www.123pan.com":.pan123,
+        "pan.quark.cn":.quark, "www.quark.cn":.quark, "quark.cn":.quark,
+        "115.com":.pan115, "115cdn.com":.pan115, "anxia.com":.pan115,
+        "pan.baidu.com":.baidu, "yun.baidu.com":.baidu,
+        "yun.139.com":.mobile_cloud, "caiyun.139.com":.mobile_cloud,
+        "cloud.189.cn":.tianyi_cloud, "m.cloud.189.cn":.tianyi_cloud,
+        "123pan.com":.pan123, "www.123pan.com":.pan123,
         "www.123865.com":.pan123, "www.123684.com":.pan123, "www.123912.com":.pan123,
-        "drive.uc.cn":.uc, "fast.uc.cn":.uc, "pan.xunlei.com":.xunlei,
+        "123865.com":.pan123, "123684.com":.pan123, "123912.com":.pan123,
+        "drive.uc.cn":.uc, "fast.uc.cn":.uc, "pan.uc.cn":.uc,
+        "pan.xunlei.com":.xunlei, "www.xunlei.com":.xunlei,
         "mypikpak.com":.pikpak, "www.mypikpak.com":.pikpak
     ]
     static func provider(_ url: URL) -> Drive? {
@@ -32,31 +37,39 @@ struct DriveShelf {
 }
 
 extension Drive {
-    enum Access: Equatable { case device, client, server, restricted }
+    enum Access: Equatable { case qr, device, client, server }
     var accessMode: Access {
         switch self {
-        case .aliyun, .baidu, .pan115: .device
+        case .aliyun, .quark, .mobile_cloud, .tianyi_cloud, .uc, .xunlei, .pikpak: .qr
+        case .pan115, .baidu: .device
         case .pan123: .client
-        case .openlist: .server
-        default: .restricted
+        case .openlist, .magnet: .server
         }
     }
     var caption: String {
         switch accessMode {
+        case .qr: "扫码登录"
         case .device: self == .pan115 ? "AppID · 扫码" : "开放平台 · 授权"
         case .client: "OpenAPI 凭证"
         case .server: "地址与账号"
-        case .restricted: "待官方授权"
         }
     }
     func acceptsAuthorization(_ url: URL) -> Bool {
-        guard Endpoint.valid(url), url.scheme == "https", url.port == nil || url.port == 443,
+        guard url.scheme?.lowercased() == "https", url.port == nil || url.port == 443,
+              url.user == nil, url.password == nil,
               let host = url.host?.lowercased(), !url.absoluteString.contains("\\") else { return false }
         switch self {
         case .pan115: return host == "115.com" || host.hasSuffix(".115.com")
-        case .aliyun: return ["openapi.alipan.com","www.alipan.com","www.aliyundrive.com","auth.alipan.com"].contains(host)
+        case .aliyun: return ["openapi.alipan.com","www.alipan.com","www.aliyundrive.com","auth.alipan.com","passport.aliyundrive.com","open.alipan.com"].contains(host)
         case .baidu: return ["openapi.baidu.com","open.baidu.com","pan.baidu.com","wappass.baidu.com"].contains(host)
-        default: return false
+        case .quark: return ["uop.quark.cn","su.quark.cn","pan.quark.cn"].contains(host)
+        case .uc: return ["api.open.uc.cn","su.uc.cn","drive.uc.cn"].contains(host)
+        case .mobile_cloud: return ["yun.139.com","caiyun.139.com","user-njs.yun.139.com"].contains(host)
+        case .tianyi_cloud: return ["open.e.189.cn","cloud.189.cn","api.cloud.189.cn"].contains(host)
+        case .xunlei: return ["xluser-ssl.xunlei.com","i.xunlei.com","pan.xunlei.com"].contains(host)
+        case .pikpak: return ["mypikpak.com","www.mypikpak.com","user.mypikpak.com"].contains(host)
+        case .pan123: return ["123pan.com","www.123pan.com","123865.com","www.123865.com","123684.com","www.123684.com","123912.com","www.123912.com"].contains(host)
+        case .openlist, .magnet: return false
         }
     }
 }

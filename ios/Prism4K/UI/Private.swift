@@ -202,7 +202,7 @@ struct MoreSettings: View {
     }
     private var credits: some View {
         VStack(alignment:.leading,spacing:10) {
-            Text("关于 Prism · 3.4").font(Ink.section).foregroundStyle(.white)
+            Text("关于 Prism · 3.4.1").font(Ink.section).foregroundStyle(.white)
             // Original, unaltered blue_short from https://www.themoviedb.org/about/logos-attribution
             Image("TMDBMark").renderingMode(.original).resizable().scaledToFit().frame(width:108)
                 .accessibilityLabel("TMDB")

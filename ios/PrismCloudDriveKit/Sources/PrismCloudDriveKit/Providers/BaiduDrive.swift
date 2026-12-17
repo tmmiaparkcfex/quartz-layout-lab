@@ -65,8 +65,8 @@ public struct BaiduDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Send
                     let device = try await BaiduDrive.deviceCode(client: client, http: http)
                     let action = URL(string: device.verification_url ?? device.qrcode_url ?? "")
                     stream.yield(.code(device.user_code, action))
-                    let deadline = clock().addingTimeInterval(TimeInterval(min(900, device.expires_in)))
-                    let interval = min(60, max(device.interval ?? 5, 1))
+                    let deadline = clock().addingTimeInterval(TimeInterval(device.expires_in))
+                    let interval = max(device.interval ?? 5, 1)
                     while clock() < deadline {
                         try await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000_000)
                         try Task.checkCancellation()
@@ -415,7 +415,8 @@ public struct BaiduDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Send
               let dlink = JSONAny.string(raw, "dlink"), !dlink.isEmpty,
               let base = URL(string: dlink), EndpointPolicy.valid(base), base.scheme?.lowercased() == "https",
               base.port == nil || base.port == 443, let host = base.host?.lowercased(),
-              ["d.pcs.baidu.com","pcs.baidu.com","dl.baidu.com","pan.baidu.com"].contains(host) || host.hasSuffix(".pcs.baidu.com") else {
+              ["d.pcs.baidu.com","pcs.baidu.com","dl.baidu.com","pan.baidu.com"].contains(host) ||
+              host.hasSuffix(".pcs.baidu.com") || host.hasSuffix(".baidupcs.com") else {
             throw PrismError.denied
         }
         var components = URLComponents(url: base, resolvingAgainstBaseURL: false)

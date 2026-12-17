@@ -159,6 +159,7 @@ struct FilmSurface: UIViewRepresentable {
         refreshLink = link
     }
     private var thumbTask: Task<Void,Never>?
+    private var ownedCache = [CloudFileHandle]()
     private var clock: Double { ProcessInfo.processInfo.systemUptime }
     private var active = true
     let item: Selection
@@ -248,7 +249,7 @@ struct FilmSurface: UIViewRepresentable {
             do {
                 route = local.subscription == nil ? store.connections.first(where:{ $0.id == local.source })?.label ?? "私库" : "TVBox"
                 let branch = branches.removeFirst()
-                let input = try await branch.prepare()
+                let input = try await prepare(branch, local: local)
                 try Task.checkCancellation()
                 let lang = SubtitleLanguage.current.rawValue
                 try await decoder.load(input,surface:layer,position:position,language:lang,night:tuning.night)
@@ -336,6 +337,19 @@ struct FilmSurface: UIViewRepresentable {
         }
         await finishSource()
     }
+    private func prepare(_ branch: LibraryInput, local: LibraryEntry) async throws -> MediaInput {
+        if case .share(let drive, let url) = branch {
+            guard Drives.bound.contains(drive) else { throw PrismError.reauthorize }
+            let candidate = Candidate(source_id: item.movie.id, provider: drive,
+                                      share_url: url.absoluteString, share_pwd: "",
+                                      file_hint: local.subscription?.name ?? item.movie.title)
+            let ticket = try await Drives.ticket(candidate, reportDead: { })
+            if let file = ticket.ownedFile { ownedCache.append(file) }
+            return try await MediaInput.open(ticket)
+        }
+        return try await branch.prepare()
+    }
+
     private func restoreTuning() async {
         if tuning.night { _ = await decoder.filters(night:true) }
         if tuning.spatial { await decoder.set("audio-channels","auto") }
@@ -360,6 +374,11 @@ struct FilmSurface: UIViewRepresentable {
         waiting = true
         await decoder.close()
         await thumbTask?.value
+        if !ownedCache.isEmpty {
+            let files = ownedCache
+            ownedCache.removeAll()
+            for file in files { await AutoCache.shared.release(file) }
+        }
     }
     func stop() {
         active = false

@@ -114,7 +114,7 @@ def verify(ipa):
     images = {}
     with zipfile.ZipFile(ipa) as z:
         info = plistlib.loads(z.read(APP + "/Info.plist"))
-        if (info["CFBundleShortVersionString"], info["CFBundleVersion"]) != ("3.4.0", "34"):
+        if (info["CFBundleShortVersionString"], info["CFBundleVersion"]) != ("3.4.1", "35"):
             raise ValueError("unexpected release version")
         if info["NSAppTransportSecurity"] != {"NSAllowsLocalNetworking": True}:
             raise ValueError("unexpected transport security policy")

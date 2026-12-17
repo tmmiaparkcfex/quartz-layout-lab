@@ -20,6 +20,8 @@ private struct GatewayReplay: HTTPTransport {
             data = #"{"code":200,"data":{"content":[{"name":"Series","is_dir":true},{"name":"Movie.2160p.mkv","size":8000},{"name":"poster.jpg"}],"total":3}}"#
         case "/api/fs/get":
             data = #"{"code":200,"data":{"raw_url":"https://cdn.invalid/movie.mkv","header":{"Authorization":"private","Cookie":"private","Referer":"https://drive.uc.cn/"},"sign":"private"}}"#
+        case "/api/fs/mkdir":
+            data = #"{"code":200,"data":{}}"#
         default: XCTFail("Unexpected network or mutation"); throw PrismError.denied
         }
         let response = try XCTUnwrap(HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil))
@@ -65,13 +67,22 @@ final class DriveShelfTests: XCTestCase {
         XCTAssertFalse(Drive.pan115.acceptsAuthorization(URL(string:"https://115.com.evil.invalid/")!))
         XCTAssertFalse(Drive.baidu.acceptsAuthorization(URL(string:"https://openapi.baidu.com:9000/")!))
         XCTAssertTrue(Drive.aliyun.acceptsAuthorization(URL(string:"https://openapi.alipan.com/device")!))
+        XCTAssertTrue(Drive.aliyun.acceptsAuthorization(URL(string:"https://passport.aliyundrive.com/qrcodeCheck.htm?lgToken=x")!))
+        XCTAssertTrue(Drive.quark.acceptsAuthorization(URL(string:"https://su.quark.cn/4_eMHBJ?token=x")!))
+        XCTAssertTrue(Drive.uc.acceptsAuthorization(URL(string:"https://su.uc.cn/4_eMHBJ?token=x")!))
+        XCTAssertTrue(Drive.mobile_cloud.acceptsAuthorization(URL(string:"https://yun.139.com/w/#/qrcLogin?sID=a")!))
+        XCTAssertTrue(Drive.tianyi_cloud.acceptsAuthorization(URL(string:"https://open.e.189.cn/api/account/qrClinentLogin.do?paras=x")!))
+        XCTAssertTrue(Drive.xunlei.acceptsAuthorization(URL(string:"https://xluser-ssl.xunlei.com/api/v1/reurl?action=scan&code=x")!))
+        XCTAssertTrue(Drive.pikpak.acceptsAuthorization(URL(string:"https://mypikpak.com/drive/qr-login?client_id=x")!))
+        XCTAssertFalse(Drive.quark.acceptsAuthorization(URL(string:"https://su.quark.cn.evil.invalid/")!))
+        XCTAssertNoThrow(try KitBridge.draft(.openlist,id:"test",secret:"fixture",address:"http://192.168.1.20:5244"))
     }
 
     func testNoBindingBeforeCommitAndLogoutFencesOldFolder() async throws {
         let vault = MemoryCredentialVault()
         let store = AccountStore(vault:vault,transport:GatewayReplay())
         XCTAssertThrowsError(try KitBridge.draft(.openlist,id:"test",secret:"fixture",address:"http://gateway.invalid"))
-        XCTAssertThrowsError(try KitBridge.draft(.quark,id:"test",secret:"fixture",address:""))
+        XCTAssertThrowsError(try KitBridge.draft(.pan123,id:"test",secret:"",address:""))
         XCTAssertThrowsError(try KitBridge.draft(.pan115,id:"0000",secret:"",address:""))
         let draft = try KitBridge.draft(.openlist,id:"test",secret:"fixture",address:"https://gateway.invalid",transport:GatewayReplay())
         XCTAssertThrowsError(try store.commit(draft))
@@ -100,8 +111,8 @@ final class DriveShelfTests: XCTestCase {
         XCTAssertNil(ticket.headers["Cookie"])
         XCTAssertNil(ticket.headers["Sign"])
         XCTAssertNil(ticket.headers["Authorization"])
-        do { _ = try await session.folder(named:AutoCache.folderName,create:true); XCTFail() }
-        catch PrismError.unsupported {}
+        let root = try await session.folder(named:AutoCache.folderName,create:true)
+        XCTAssertEqual(root.folder,"/"+AutoCache.folderName)
         try restarted.unbind(.openlist)
         XCTAssertFalse(session.bound)
         XCTAssertTrue(vault.keys().isEmpty)

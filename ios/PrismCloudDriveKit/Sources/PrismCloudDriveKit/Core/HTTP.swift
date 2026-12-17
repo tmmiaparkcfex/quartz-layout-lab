@@ -261,6 +261,44 @@ public enum HTTPBuild {
         }
         return nil
     }
+
+    /// Returns just the `name=value` pairs from a response's Set-Cookie header.
+    public static func cookieHeader(from response: HTTPResponse) -> String? {
+        guard let raw = response.header("Set-Cookie"), !raw.isEmpty else { return nil }
+        var pairs = [String]()
+        for part in splitSetCookie(raw) {
+            let first = part.split(separator: ";", maxSplits: 1).first.map(String.init) ?? part
+            let pieces = first.split(separator: "=", maxSplits: 1).map(String.init)
+            if pieces.count == 2 {
+                pairs.append("\(pieces[0].trimmingCharacters(in: .whitespaces))=\(pieces[1])")
+            }
+        }
+        return pairs.isEmpty ? nil : pairs.joined(separator: "; ")
+    }
+
+    private static func splitSetCookie(_ header: String) -> [String] {
+        var parts = [String]()
+        var current = ""
+        let attributes: Set<String> = ["expires", "path", "domain", "max-age", "secure", "httponly", "samesite"]
+        for character in header {
+            if character == "," {
+                let preview = current.split(separator: "=", maxSplits: 1).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+                // A comma inside `Expires=Wed, 21 Oct...` is not a cookie separator.
+                if attributes.contains(preview.lowercased()) {
+                    current.append(character)
+                    continue
+                }
+                parts.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+            } else {
+                current.append(character)
+            }
+        }
+        if !current.trimmingCharacters(in: .whitespaces).isEmpty {
+            parts.append(current.trimmingCharacters(in: .whitespaces))
+        }
+        return parts
+    }
 }
 
 public enum EndpointPolicy {

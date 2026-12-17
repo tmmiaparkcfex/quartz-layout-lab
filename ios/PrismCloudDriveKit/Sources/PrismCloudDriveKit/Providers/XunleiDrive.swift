@@ -1,15 +1,13 @@
-// Offline protocol replay only. Never link to the app or use a network transport.
-@testable import PrismCloudDriveKit
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
 
-/// PikPak：账号/Token 登录、个人目录、原画直链。
-public struct PikPakDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sendable {
-    public let drive = Drive.pikpak
+/// 迅雷云盘：扫码登录、个人目录、原画直链。
+public struct XunleiDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sendable {
+    public let drive = Drive.xunlei
     static let userAgent = "Prism4K/3.3 (iPhone; iOS 17) PrismCloudDriveKit"
-    public static let defaultBase = "https://api-drive.mypikpak.com"
+    public static let defaultBase = "https://api-pan.xunlei.com"
 
     private let config: DriveConfiguration
     private let environment: DriveEnvironment
@@ -17,24 +15,22 @@ public struct PikPakDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
     private let http: HTTPClient
     private let session: CredentialSession
 
-    public init(environment: DriveEnvironment, configuration: DriveConfiguration = .init()) {
-        precondition(environment.transport is MockTransport && environment.vault is MemoryCredentialVault)
+    public init(environment: DriveEnvironment = .live(), configuration: DriveConfiguration = .init()) {
         self.environment = environment
         self.config = configuration
-        let base = (configuration.baseURL?.isEmpty == false ? configuration.baseURL! : PikPakDrive.defaultBase)
+        let base = (configuration.baseURL?.isEmpty == false ? configuration.baseURL! : XunleiDrive.defaultBase)
         self.base = base
         self.http = HTTPClient(transport: environment.transport)
         let http = self.http
         let baseURL = base
-        let config = configuration
         let clock = environment.clock
-        self.session = CredentialSession(vault: environment.vault, key: CredentialSession.key(for: .pikpak), clock: clock) { credential in
-            try await PikPakDrive.refresh(credential, base: baseURL, config: config, http: http, clock: clock)
+        self.session = CredentialSession(vault: environment.vault, key: CredentialSession.key(for: .xunlei), clock: clock) { credential in
+            try await XunleiDrive.refresh(credential, base: baseURL, http: http, clock: clock)
         }
     }
 
     public var isBound: Bool {
-        guard let data = try? environment.vault.read(CredentialSession.key(for: .pikpak)) else { return false }
+        guard let data = try? environment.vault.read(CredentialSession.key(for: .xunlei)) else { return false }
         return (try? JSONDecoder().decode(DriveCredential.self, from: data)) != nil
     }
     public var bound: Bool { isBound }
@@ -42,7 +38,7 @@ public struct PikPakDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
     // MARK: Login
 
     struct QRCreated {
-        let deviceCode: String
+        let id: String
         let content: String
         let action: URL?
         let expiresIn: TimeInterval
@@ -58,11 +54,11 @@ public struct PikPakDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
         let cookie: String?
     }
 
-    static let authBase = "https://user.mypikpak.com"
-    static let loginClientID = "fixture-PikPak"
+    static let loginBase = "https://xluser-ssl.xunlei.com"
+    static let loginClientID = "XW5SkOhLDjnOZP7J"
+    static let loginScope = "profile offline pan sso user"
 
     public func login() -> AsyncStream<QRLoginState> {
-        let config = self.config
         let http = self.http
         let session = self.session
         let clock = environment.clock
@@ -70,34 +66,24 @@ public struct PikPakDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
             let task = Task {
                 defer { stream.finish() }
                 do {
-                    if let token = config.token, !token.isEmpty {
-                        let credential = DriveCredential(
-                            account: WireCheck.account(config.extra["account"] ?? config.username ?? "pikpak-account"),
-                            accessToken: token,
-                            refreshToken: config.extra["refreshToken"],
-                            expiresAt: nil
-                        )
-                        try await session.save(credential)
-                        stream.yield(.success)
-                        return
-                    }
-                    let created = try await PikPakDrive.createQR(http: http)
+                    let created = try await XunleiDrive.createQR(http: http)
                     stream.yield(.code(created.content, created.action))
                     let deadline = clock().addingTimeInterval(created.expiresIn)
                     while clock() < deadline {
                         try await Task.sleep(nanoseconds: UInt64(max(created.interval, 1)) * 1_000_000_000)
                         try Task.checkCancellation()
-                        let status = try await PikPakDrive.pollQR(deviceCode: created.deviceCode, http: http)
+                        let status = try await XunleiDrive.pollQR(id: created.id, http: http)
                         if status.confirmed {
                             guard let token = status.token ?? status.cookie, !token.isEmpty else {
                                 stream.yield(.unavailable("登录成功但未返回会话"))
                                 return
                             }
                             let credential = DriveCredential(
-                                account: WireCheck.account(status.account ?? "pikpak-account"),
+                                account: WireCheck.account(status.account ?? "xunlei-account"),
                                 accessToken: token,
                                 refreshToken: status.refreshToken,
-                                expiresAt: clock().addingTimeInterval(TimeInterval(status.expiresIn ?? 3600))
+                                expiresAt: clock().addingTimeInterval(TimeInterval(status.expiresIn ?? 7 * 24 * 3600)),
+                                cookie: status.cookie
                             )
                             try await session.save(credential)
                             stream.yield(.success)
@@ -108,7 +94,7 @@ public struct PikPakDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
                     stream.yield(.unavailable("二维码已过期，请重新获取"))
                 } catch is CancellationError {
                 } catch {
-                    stream.yield(.unavailable("PikPak 授权未完成：\(PikPakDrive.describe(error))"))
+                    stream.yield(.unavailable("迅雷云盘授权未完成：\(XunleiDrive.describe(error))"))
                 }
             }
             stream.onTermination = { _ in task.cancel() }
@@ -119,40 +105,40 @@ public struct PikPakDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
     public func logout() async { await session.clear() }
 
     static func createQR(http: HTTPClient) async throws -> QRCreated {
-        let url = try HTTPBuild.url(authBase, path: "/v1/auth/device/code")
-        let body = HTTPBuild.formBody(["client_id": loginClientID, "scope": ""])
+        let url = try HTTPBuild.url(loginBase, path: "/v1/auth/device/code")
+        let body = HTTPBuild.formBody(["client_id": loginClientID, "scope": loginScope])
         let request = try HTTPBuild.request(url, method: "POST", headers: [
             "User-Agent": userAgent, "Accept": "application/json",
             "Content-Type": "application/x-www-form-urlencoded",
-            "Origin": "https://mypikpak.com", "Referer": "https://mypikpak.com/"
+            "Origin": "https://pan.xunlei.com", "Referer": "https://pan.xunlei.com/"
         ], body: body)
         let response = try await http.send(request)
         guard (200..<300).contains(response.status), let object = JSONAny.object(response.data) else {
             throw PrismError.denied
         }
         guard let deviceCode = nonEmpty(object, "device_code"),
-              let content = nonEmpty(object, "verification_uri_complete")
-                ?? nonEmpty(object, "short_uri_complete")
+              let content = nonEmpty(object, "short_uri_complete")
+                ?? nonEmpty(object, "verification_uri_complete")
                 ?? nonEmpty(object, "verification_url") else {
             throw PrismError.malformed
         }
-        let expires = TimeInterval(JSONAny.int(object, "expires_in") ?? 300)
+        let expires = TimeInterval(JSONAny.int(object, "expires_in") ?? 120)
         let interval = TimeInterval(JSONAny.int(object, "interval") ?? 2)
-        return QRCreated(deviceCode: deviceCode, content: content, action: URL(string: content),
+        return QRCreated(id: deviceCode, content: content, action: URL(string: content),
                          expiresIn: expires, interval: interval)
     }
 
-    static func pollQR(deviceCode: String, http: HTTPClient) async throws -> QRStatus {
-        let url = try HTTPBuild.url(authBase, path: "/v1/auth/token")
+    static func pollQR(id: String, http: HTTPClient) async throws -> QRStatus {
+        let url = try HTTPBuild.url(loginBase, path: "/v1/auth/token")
         let body = HTTPBuild.formBody([
             "client_id": loginClientID,
             "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
-            "device_code": deviceCode
+            "device_code": id
         ])
         let request = try HTTPBuild.request(url, method: "POST", headers: [
             "User-Agent": userAgent, "Accept": "application/json",
             "Content-Type": "application/x-www-form-urlencoded",
-            "Origin": "https://mypikpak.com", "Referer": "https://mypikpak.com/"
+            "Origin": "https://pan.xunlei.com", "Referer": "https://pan.xunlei.com/"
         ], body: body)
         let response = try await http.send(request)
         guard let object = JSONAny.object(response.data) else { throw PrismError.denied }
@@ -162,7 +148,7 @@ public struct PikPakDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
                             refreshToken: JSONAny.string(object, "refresh_token"),
                             expiresIn: JSONAny.int(object, "expires_in"),
                             account: JSONAny.string(object, "sub") ?? JSONAny.string(object, "user_id"),
-                            cookie: nil)
+                            cookie: HTTPBuild.cookieHeader(from: response))
         }
         let error = (JSONAny.string(object, "error") ?? "").lowercased()
         if ["authorization_pending", "slow_down"].contains(error) {
@@ -181,31 +167,31 @@ public struct PikPakDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
         return value
     }
 
-    static func refresh(_ credential: DriveCredential, base: String, config: DriveConfiguration,
-                        http: HTTPClient, clock: @escaping @Sendable () -> Date) async throws -> DriveCredential {
+    static func refresh(_ credential: DriveCredential, base: String, http: HTTPClient,
+                        clock: @escaping @Sendable () -> Date) async throws -> DriveCredential {
         guard let refresh = credential.refreshToken, !refresh.isEmpty else { throw PrismError.reauthorize }
-        let client = try? config.requireClient()
-        let url = try HTTPBuild.url(authBase, path: "/v1/auth/token")
-        var fields = [
-            "client_id": client?.id ?? loginClientID,
+        let url = try HTTPBuild.url(loginBase, path: "/v1/auth/token")
+        let body = HTTPBuild.formBody([
+            "client_id": loginClientID,
             "grant_type": "refresh_token",
             "refresh_token": refresh
-        ]
-        if let secret = client?.secret { fields["client_secret"] = secret }
+        ])
         let request = try HTTPBuild.request(url, method: "POST", headers: [
             "User-Agent": userAgent, "Accept": "application/json",
             "Content-Type": "application/x-www-form-urlencoded",
-            "Origin": "https://mypikpak.com", "Referer": "https://mypikpak.com/"
-        ], body: HTTPBuild.formBody(fields))
+            "Origin": "https://pan.xunlei.com", "Referer": "https://pan.xunlei.com/"
+        ], body: body)
         let response = try await http.send(request)
         guard (200..<300).contains(response.status), let object = JSONAny.object(response.data),
-              let access = JSONAny.string(object, "access_token"), !access.isEmpty else {
+              let token = JSONAny.string(object, "access_token"), !token.isEmpty else {
             throw PrismError.reauthorize
         }
         var updated = credential
-        updated.accessToken = access
+        updated.accessToken = token
         if let next = JSONAny.string(object, "refresh_token"), !next.isEmpty { updated.refreshToken = next }
-        updated.expiresAt = clock().addingTimeInterval(TimeInterval(JSONAny.int(object, "expires_in") ?? 3600))
+        if let expires = JSONAny.int(object, "expires_in") {
+            updated.expiresAt = clock().addingTimeInterval(TimeInterval(expires))
+        }
         _ = base
         return updated
     }
@@ -216,10 +202,10 @@ public struct PikPakDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
         try await session.run { credential in
             let object = try await self.get("drive/v1/files", query: [
                 "parent_id": folderID ?? "", "page_token": cursor ?? "", "limit": "100",
-                "filters": "trashed:false", "with_audit": "true"
+                "with_audit": "true", "filters": "trashed:false"
             ], credential: credential)
             let rows = (JSONAny.array(object, "files") ?? []).compactMap { $0 as? [String: Any] }
-            let items = rows.compactMap(PikPakDrive.fileItem)
+            let items = rows.compactMap(XunleiDrive.fileItem)
             let next = JSONAny.string(object, "next_page_token")
             return (items, next?.isEmpty == false ? next : nil)
         }
@@ -232,7 +218,7 @@ public struct PikPakDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
         }
     }
 
-    // MARK: Share is not part of the PikPak API tier used here
+    // MARK: Share is not part of the xunlei OpenAPI tier used here
 
     public func list(_ share: DriveShare, folder: String?, page: String?) async throws -> ShareResult {
         throw PrismError.unsupported
@@ -248,7 +234,7 @@ public struct PikPakDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
                 if visits > 64 { throw PrismError.malformed }
                 let object = try await self.get("drive/v1/files", query: [
                     "parent_id": "", "page_token": token ?? "", "limit": "100",
-                    "filters": "trashed:false", "with_audit": "true"
+                    "with_audit": "true", "filters": "trashed:false"
                 ], credential: credential)
                 let rows = (JSONAny.array(object, "files") ?? []).compactMap { $0 as? [String: Any] }
                 if let hit = rows.first(where: {
@@ -261,7 +247,7 @@ public struct PikPakDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
             } while token != nil
             guard create else { throw PrismError.denied }
             let object = try await self.post("drive/v1/files", body: [
-                "name": name, "parent_id": "", "kind": "drive#folder", "folder_type": "all"
+                "name": name, "parent_id": "", "kind": "drive#folder"
             ], credential: credential)
             let data = JSONAny.payload(object)
             guard let fid = JSONAny.string(data, "id")
@@ -276,7 +262,7 @@ public struct PikPakDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
     }
 
     public func receipt(_ file: CloudFileHandle) async throws -> CloudFileHandle {
-        guard file.drive == .pikpak else { throw PrismError.denied }
+        guard file.drive == .xunlei else { throw PrismError.denied }
         return try await session.run { credential in
             let meta = try await self.meta(credential: credential, fileID: file.fileID)
             guard meta.parent == file.folderID, meta.size == file.bytes else { throw PrismError.denied }
@@ -286,7 +272,7 @@ public struct PikPakDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
     }
 
     public func original(_ file: CloudFileHandle) async throws -> DirectStreamTicket {
-        guard file.drive == .pikpak else { throw PrismError.denied }
+        guard file.drive == .xunlei else { throw PrismError.denied }
         let id = try WireCheck.id(file.fileID)
         return try await session.run { credential in
             try await self.ticket(credential: credential, fileID: id, expectedSize: file.bytes)
@@ -294,7 +280,7 @@ public struct PikPakDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
     }
 
     public func removeIfUnchanged(_ receipt: CloudFileHandle, purgeOnlyThisEntry: Bool) async throws -> Bool {
-        guard receipt.drive == .pikpak, ShareIdentifier.valid(receipt.fileID) else { return false }
+        guard receipt.drive == .xunlei, ShareIdentifier.valid(receipt.fileID) else { return false }
         let fresh: CloudFileHandle
         do { fresh = try await self.receipt(receipt) } catch { return false }
         guard fresh == receipt else { return false }
@@ -323,7 +309,7 @@ public struct PikPakDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
         guard !credential.accessToken.isEmpty, HTTPBuild.isHeaderSafe(credential.accessToken) else {
             throw PrismError.reauthorize
         }
-        var headers = ["User-Agent": PikPakDrive.userAgent, "Accept": "application/json",
+        var headers = ["User-Agent": XunleiDrive.userAgent, "Accept": "application/json",
                        "Authorization": "Bearer " + credential.accessToken]
         if body != nil { headers["Content-Type"] = "application/json" }
         return try HTTPBuild.request(url, method: method, headers: headers, body: body)
@@ -361,47 +347,48 @@ public struct PikPakDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
     }
 
     func meta(credential: DriveCredential, fileID: String) async throws -> FileMeta {
-        let object = try await get("drive/v1/files/\(fileID)", query: [:], credential: credential)
+        let url = try HTTPBuild.url(base, path: "/drive/v1/files/\(fileID)")
+        let request = try request(url: url, method: "GET", credential: credential, body: nil)
+        let response = try await http.send(request)
+        if response.status == 401 { throw AuthExpired() }
+        guard (200..<300).contains(response.status), let object = JSONAny.object(response.data) else {
+            throw PrismError.denied
+        }
         let data = JSONAny.dict(object, "file") ?? JSONAny.payload(object)
         guard let id = JSONAny.string(data, "id"), !id.isEmpty else { throw PrismError.malformed }
         let parent = JSONAny.string(data, "parent_id") ?? ""
         let size = JSONAny.int64(data, "size") ?? 0
-        let revision = JSONAny.string(data, "etag") ?? JSONAny.string(data, "md5")
+        let revision = JSONAny.string(data, "etag") ?? JSONAny.string(data, "sha1")
             ?? "\(size)-\(JSONAny.string(data, "modified_time") ?? "")"
         return FileMeta(id: id, parent: parent, size: size, revision: revision)
     }
 
     func ticket(credential: DriveCredential, fileID: String, expectedSize: Int64?) async throws -> DirectStreamTicket {
-        let url = try HTTPBuild.url(base, path: "/drive/v1/files/\(fileID)/download")
+        let url = try HTTPBuild.url(base, path: "/drive/v1/files/\(fileID)/download_url")
         let request = try request(url: url, method: "GET", credential: credential, body: nil)
         let response = try await http.send(request)
         if response.status == 401 { throw AuthExpired() }
         var linkText: String?
-        var reportedSize: Int64?
         if [301, 302, 303, 307, 308].contains(response.status) {
             linkText = response.header("Location")
         } else if (200..<300).contains(response.status), let object = JSONAny.object(response.data) {
             let data = JSONAny.payload(object)
-            linkText = JSONAny.string(data, "web_content_link") ?? JSONAny.string(data, "download_url")
-                ?? JSONAny.string(data, "url")
-            reportedSize = JSONAny.int64(data, "size")
+            linkText = JSONAny.string(data, "download_url") ?? JSONAny.string(data, "url")
+                ?? JSONAny.string(data, "web_content_link")
         }
         guard let linkText, let link = URL(string: linkText), EndpointPolicy.valid(link),
               link.scheme?.lowercased() == "https" else { throw PrismError.denied }
-        if let expected = expectedSize, let actual = reportedSize, actual != expected { throw PrismError.denied }
-        let expires = HTTPBuild.iso8601(response.header("X-Expires-At"))
-            ?? environment.clock().addingTimeInterval(600)
+        let expires = environment.clock().addingTimeInterval(600)
         return DirectStreamTicket(
             url: link,
-            headers: ["User-Agent": PikPakDrive.userAgent],
+            headers: ["User-Agent": XunleiDrive.userAgent],
             expiresAt: expires,
-            sizeBytes: reportedSize ?? expectedSize
+            sizeBytes: expectedSize
         )
     }
 
     static func describe(_ error: Error) -> String {
         switch error {
-        case PrismError.configuration: "缺少 PikPak clientID/clientSecret"
         case PrismError.reauthorize: "授权已失效"
         case PrismError.denied: "服务端拒绝请求"
         case PrismError.malformed: "响应格式异常"

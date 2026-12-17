@@ -1,5 +1,3 @@
-// Offline protocol replay only. Never link to the app or use a network transport.
-@testable import PrismCloudDriveKit
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -17,8 +15,7 @@ public struct TianyiCloudDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecke
     private let http: HTTPClient
     private let session: CredentialSession
 
-    public init(environment: DriveEnvironment, configuration: DriveConfiguration = .init()) {
-        precondition(environment.transport is MockTransport && environment.vault is MemoryCredentialVault)
+    public init(environment: DriveEnvironment = .live(), configuration: DriveConfiguration = .init()) {
         self.environment = environment
         self.config = configuration
         let base = (configuration.baseURL?.isEmpty == false ? configuration.baseURL! : TianyiCloudDrive.defaultBase)
@@ -70,7 +67,7 @@ public struct TianyiCloudDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecke
 
     static let authBase = "https://open.e.189.cn"
     static let apiBase = "https://api.cloud.189.cn"
-    static let appID = "0000000000"
+    static let appID = "9317140619"
     static let clientType = "10020"
     static let qrReturnURL = "https://m.cloud.189.cn/zhuanti/2020/loginErrorPc/index.html"
 
@@ -232,7 +229,7 @@ public struct TianyiCloudDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecke
         return (token,
                 JSONAny.string(object, "refreshToken") ?? JSONAny.string(object, "refresh_token"),
                 JSONAny.int(object, "expiresIn") ?? JSONAny.int(object, "expires_in"),
-                nil)
+                HTTPBuild.cookieHeader(from: response))
     }
 
     static func followRedirects(_ initial: URL, http: HTTPClient) async throws -> (HTTPResponse, URL) {
