@@ -136,12 +136,7 @@ struct PlayerScreen: View {
             Button { locked = true; dismiss() } label: { Image(systemName:"lock.open").iconButton() }
         }.frame(height:40)
             .overlay(alignment:.top) {
-                Button {
-                    Motion.liquidMorph.fire()
-                    withAnimation(Motion.liquid) { fan = false; panel = nil }
-                    dash.toggle()
-                    reveal()
-                } label: {
+                Button { toggleDashboard() } label: {
                     VStack(spacing:0) {
                         HStack(spacing:8) {
                             Text(spec).foregroundStyle(Ink.gold).lineLimit(1).minimumScaleFactor(0.6)
@@ -164,8 +159,23 @@ struct PlayerScreen: View {
                 .fixedSize()
                 .transaction { $0.animation = nil }
                 .animation(nil,value:dash)
-                .accessibilityIdentifier("dashboard").accessibilityValue(dash ? "已展开":"已收起")
+                // 固定尺寸的透明命中层：动画只作用于可视卡片，不污染 VoiceOver/XCUITest 的 frame。
+                .overlay(alignment:.top) {
+                    Rectangle().fill(Color.clear)
+                        .frame(width:dash ? 352:214,height:dash ? 192:34)
+                        .contentShape(Rectangle())
+                        .onTapGesture { toggleDashboard() }
+                        .accessibilityElement(children:.ignore)
+                        .accessibilityIdentifier("dashboard")
+                        .accessibilityValue(dash ? "已展开":"已收起")
+                }
             }
+    }
+    private func toggleDashboard() {
+        Motion.liquidMorph.fire()
+        withAnimation(Motion.liquid) { fan = false; panel = nil }
+        dash.toggle()
+        reveal()
     }
     private var dashboardSummary: String {
         let rate = f.rate.map { String(format:"%.1f Mbps",$0) } ?? "暂无码率"
