@@ -181,7 +181,7 @@ final class V31Tests: XCTestCase {
     }
     func testBusyFallbackAndDenseSampling() async throws {
         let engine = BuiltInDanmakuEngine(http:http,cache:cache,base:"https://danmu.test")
-        MockHTTP.reply = { _ in throw PrismError.busy }
+        MockHTTP.reply = { _ in Stub("{}",code:429) }
         let busy = await engine.prepare(MediaKey(title:"BusyProbe",episode:1))
         XCTAssertTrue(busy.busy)
         XCTAssertTrue(busy.rows.isEmpty)
