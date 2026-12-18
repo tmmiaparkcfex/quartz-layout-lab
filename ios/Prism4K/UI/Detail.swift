@@ -54,7 +54,20 @@ struct Detail: View {
     @State private var season: Int?
     @State private var choosing = false
     @State private var overviewExpanded = false
-    private var m: Movie { full ?? app.library[focus.movie.id]?.movie ?? focus.movie }
+    @State private var matchSheet = false
+    @State private var term = ""
+    @State private var matches = [Movie]()
+    private var m: Movie {
+        if let full { return full }
+        if focus.movie.seriesKey != nil { return focus.movie }
+        return app.libraryEntry(for:focus.movie.id)?.movie ?? focus.movie
+    }
+    private var summary: String {
+        var parts = [m.title,m.subtitle]
+        if m.localID == nil, let overview = m.overview { parts.append(String(overview.prefix(180))) }
+        if let poster = m.poster_url, let u = URL(string:poster), u.scheme == "https", u.host == "image.tmdb.org", u.query == nil { parts.append(poster) }
+        return parts.filter { !$0.isEmpty }.joined(separator:"\n")
+    }
     private var current: Season? { m.seasons?.first { $0.number == season } ?? m.seasons?.first }
     private var progress: History? { app.resume(m).flatMap { app.history[$0.id] } }
     var body: some View {
@@ -97,7 +110,11 @@ struct Detail: View {
                             }
                         }
                         CrystalPlayButton(title: app.needsSource(m) ? "选择播放来源" : progress.map { "继续播放 · "+clockText($0.time) } ?? "立即播放") {
-                            app.play(m)
+                            if app.serverSeries(m.id), let current, let first = current.episodes.first {
+                                let saved = app.resume(m)
+                                let chosen = saved?.season == current.number ? saved?.episode : nil
+                                app.play(m,selection:Selection(movie:m,season:current.number,episode:chosen ?? first))
+                            } else { app.play(m) }
                         }.accessibilityIdentifier("detailPlay").rise(3)
                         if let overview = m.overview?.nonEmpty {
                             VStack(alignment:.leading,spacing:8) {
@@ -151,17 +168,50 @@ struct Detail: View {
                 } label: { Image(systemName:"chevron.left").iconButton() }.accessibilityIdentifier("detailBack")
                 Spacer()
                 Button { app.favorite(m) } label: { Image(systemName:app.favorites.contains(m.id) ? "star.fill":"star").iconButton() }
-                ShareLink(item:m.title) { Image(systemName:"square.and.arrow.up").iconButton() }
+                if m.localID != nil && m.seriesKey == nil {
+                    Button { term = m.title; matchSheet = true } label: { Image(systemName:"magnifyingglass").iconButton() }.accessibilityLabel("手动匹配资料")
+                }
+                ShareLink(item:summary) { Image(systemName:"square.and.arrow.up").iconButton() }
             }.padding(.horizontal,20).padding(.top,8)
         }.onAppear { app.backdropMovie = m }
+        .sheet(isPresented:$matchSheet) {
+            NavigationStack {
+                List(matches) { candidate in
+                    Button(candidate.title + " · " + candidate.subtitle) {
+                        guard var entry = app.library[m.id] else { return }
+                        var card = candidate
+                        card.localID = m.localID
+                        card.fileSeason = m.fileSeason; card.fileEpisode = m.fileEpisode
+                        entry.movie = card; entry.artHeaders = [:]
+                        app.library[m.id] = entry; full = card; matchSheet = false
+                    }
+                }.searchable(text:$term,prompt:"片名").navigationTitle("手动匹配")
+                .task(id:term) {
+                    try? await Task.sleep(for:.milliseconds(300))
+                    guard !Task.isCancelled, !term.isEmpty else { return }
+                    let found = (try? await app.scraper.search(term)) ?? []
+                    guard !Task.isCancelled else { return }
+                    matches = found.isEmpty ? BuiltInSeedCatalog.films.filter { $0.title.localizedCaseInsensitiveContains(term) }:found
+                }
+            }
+        }
         .task(id:focus.key) {
             let original = focus.movie
-            if original.referenceOnly { return }
+            if original.referenceOnly || app.serverSeries(original.id) { return }
             if original.localID == nil && (original.cast == nil || original.overview == nil) {
                 if let detail = try? await app.scraper.detail(original) { full = detail }
             } else { season = original.fileSeason }
             app.preheat(m)
         }.task(id:season) {
+            if app.serverSeries(focus.movie.id) {
+                do {
+                    let updated = try await app.loadSeason(focus.movie.id,number:season)
+                    try Task.checkCancellation()
+                    full = updated
+                    if season == nil { season = app.resume(updated)?.season ?? updated.seasons?.first(where:{ !$0.episodes.isEmpty })?.number }
+                } catch { if !Task.isCancelled { app.notice("未能加载剧集，请检查连接或权限") } }
+                return
+            }
             if let season, current?.episodes.isEmpty == true, var result = try? await app.scraper.detail(m,season:season) {
                 result.localID = m.localID
                 result.fileSeason = m.fileSeason

@@ -33,8 +33,8 @@ final class V45Tests: XCTestCase {
         XCTAssertEqual(Int(bytes[20]) << 24 | Int(bytes[21]) << 16 | Int(bytes[22]) << 8 | Int(bytes[23]),1024)
         XCTAssertEqual(bytes[25],2) // RGB, opaque, no alpha channel
         let project = try String(contentsOf:root.appendingPathComponent("project.yml"),encoding:.utf8)
-        XCTAssertTrue(project.contains("MARKETING_VERSION: 4.5.0"))
-        XCTAssertTrue(project.contains("CURRENT_PROJECT_VERSION: 45"))
+        XCTAssertTrue(project.contains("MARKETING_VERSION: 4.6.0"))
+        XCTAssertTrue(project.contains("CURRENT_PROJECT_VERSION: 46"))
         XCTAssertTrue(project.contains("ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon"))
         XCTAssertTrue(project.contains("CFBundleDisplayName: Prism"))
         let theatre = try String(contentsOf:root.appendingPathComponent("Prism4K/UI/Theatre.swift"),encoding:.utf8)
@@ -138,21 +138,13 @@ final class V45Tests: XCTestCase {
         XCTAssertEqual(report.android,0)
     }
 
-    func testJavaScriptCoreSpiderSandboxParsesHomeContent() async throws {
-        #if canImport(JavaScriptCore)
-        let script = #"""
-        function homeContent() {
-            return { list: [
-                { vod_name: "沙盒影片", vod_id: "1", vod_pic: "https://img.invalid/p.jpg",
-                  vod_play_url: "第1集$https://pan.quark.cn/s/abc123", vod_remarks: "4K" }
-            ] };
-        }
-        """#
-        let result = try await JSSpiderEngine().discover(script:script,scriptURL:URL(string:"https://site.invalid/spider.js"))
-        XCTAssertEqual(result.videos.map(\.title),["沙盒影片"])
-        XCTAssertEqual(result.videos.first?.playURL,"https://pan.quark.cn/s/abc123")
-        let blocked = JSSpiderEngine.allowedRequest(URL(string:"http://127.0.0.1/private")!)
-        XCTAssertFalse(blocked)
-        #endif
+    func testDeclarativeOnlyNoScriptEvaluation() async throws {
+        let engine = JSSpiderEngine()
+        let result = try await engine.discover(script:#"export default {"list":[{"vod_name":"Sample"}]};"#,scriptURL:base)
+        XCTAssertEqual(result.videos.map(\.title),["Sample"])
+        do {
+            _ = try await engine.discover(script:"function homeContent(){ return {}; }",scriptURL:base)
+            XCTFail("script must not run")
+        } catch {}
     }
 }

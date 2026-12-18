@@ -23,7 +23,13 @@ final class AccountStore: @unchecked Sendable {
     private func key(_ drive: Drive) -> String { "prism.personal.v1."+drive.rawValue }
     private func read(_ drive: Drive) throws -> DriveAccount? {
         guard let data = try vault.read(key(drive)) else { return nil }
-        return try JSONDecoder().decode(DriveAccount.self,from:data)
+        let record = try JSONDecoder().decode(DriveAccount.self,from:data)
+        if drive.accessMode == .device || drive.accessMode == .client {
+            guard record.configuration.clientID?.isEmpty == false,
+                  let saved = try? JSONDecoder().decode(DriveCredential.self,from:record.credential),
+                  saved.canUseOpenAPI else { return nil }
+        }
+        return record
     }
     func account(_ drive: Drive) -> DriveAccount? {
         lock.lock(); defer { lock.unlock() }
@@ -35,7 +41,8 @@ final class AccountStore: @unchecked Sendable {
         guard let staged = draft.staged, try read(draft.drive) == nil,
               let data = try staged.read(draft.key),
               let credential = try? JSONDecoder().decode(DriveCredential.self,from:data),
-              !credential.account.isEmpty,
+              !credential.account.isEmpty, credential.extras["web_qr"] == nil,
+              (draft.drive.accessMode != .device && draft.drive.accessMode != .client) || credential.canUseOpenAPI,
               !credential.accessToken.isEmpty || !(credential.cookie ?? "").isEmpty,
               (credential.expiresAt ?? Date.distantFuture) > Date() else { throw PrismError.denied }
         var config = draft.config
@@ -186,7 +193,13 @@ final class KitBridge: AuthorizedDrive, @unchecked Sendable {
                             stream.yield(.unavailable("官方授权地址不可验证，已停止登录")); return
                         }
                         stream.yield(.code(text,url))
-                    case .success: stream.yield(.success)
+                    case .success:
+                    do {
+                        _ = try await browser.listDirectory(folderID:nil,cursor:nil)
+                        try Task.checkCancellation()
+                        stream.yield(.success)
+                    } catch { stream.yield(.unavailable("无法验证目录权限，请重新授权")) }
+                    return
                     case .unavailable(let reason): stream.yield(.unavailable(reason))
                     }
                 }

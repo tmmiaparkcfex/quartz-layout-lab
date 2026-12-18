@@ -47,11 +47,14 @@ struct PlayerScreen: View {
             ZStack {
                 Ink.black.ignoresSafeArea()
                 picture.scaleEffect(zoom*pinch).ignoresSafeArea()
+                if let native = player.native {
+                    NativeSurface(source:native,fit:player.tuning.fit,ready:player.connectPiP).scaleEffect(zoom*pinch).ignoresSafeArea()
+                }
                 if player.tuning.ambilight {
                     Rectangle().stroke(player.light,lineWidth:20).blur(radius:22).opacity(0.74)
                         .ignoresSafeArea().allowsHitTesting(false)
                 }
-                DanmakuOverlayView(player:player).allowsHitTesting(false)
+                if !player.live { DanmakuOverlayView(player:player).allowsHitTesting(false) }
                 if let ripple {
                     Ripple(forward:ripple.x > geo.size.width/2).position(ripple).id(token).allowsHitTesting(false)
                 }
@@ -65,7 +68,7 @@ struct PlayerScreen: View {
                         bottom(geo.size.height).zIndex(2)
                     }.padding(.horizontal,20).padding(.vertical,8).transition(.opacity)
                 }
-                if !locked && !dash && !fan && panel == nil && player.fault == nil {
+                if !player.showLive && !locked && !dash && !fan && panel == nil && player.fault == nil {
                     Countdown(player:player).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.bottomTrailing)
                         .padding(.bottom,controls ? 112:18).padding(.trailing,20)
                 }
@@ -84,7 +87,15 @@ struct PlayerScreen: View {
                 if let fault = player.fault {
                     VStack(spacing:12) {
                         Text(fault).font(Ink.card)
-                        Button("返回影片") { app.playing = nil }.padding(12).bubble()
+                        if player.share {
+                            SecureField("提取码（仅本次使用）",text:$player.passcode).autocorrectionDisabled()
+                                .textInputAutocapitalization(.never).padding(10).pane(12)
+                        }
+                        HStack {
+                            Button("重试") { player.retry(player.line) }.padding(12).bubble()
+                            Button("下一线路") { player.retry((player.line+1)%player.lineCount) }.padding(12).bubble().disabled(player.lineCount < 2)
+                            Button("返回影片") { app.playing = nil }.padding(12).bubble()
+                        }
                     }.padding(20).pane(24,heavy:true)
                 }
             }.frame(width:geo.size.width,height:geo.size.height)
@@ -94,9 +105,9 @@ struct PlayerScreen: View {
         .onAppear { reveal() }
         .onDisappear { hideTask?.cancel(); UIScreen.main.brightness = originalLight; player.stop() }
         .onChange(of:scene) { _, phase in
-            if phase == .background { resume = !player.paused; player.pause(true); player.set("vid","no") }
-            if phase == .active && resume { player.set("vid","auto"); player.pause(false); resume = false }
-            else if phase == .active { player.set("vid","auto") }
+            guard player.native == nil else { return }
+            if phase == .background { player.set("vid","no") }
+            if phase == .active { player.set("vid","auto") }
         }
         .onChange(of:player.waiting) { _,waiting in if !waiting { reveal() } }
         .onChange(of:player.dragging) { _,_ in reveal() }
@@ -118,7 +129,10 @@ struct PlayerScreen: View {
                 }.padding(.horizontal,14).frame(height:38).bubble()
             }.frame(maxWidth:max(80,(size.width-270)/2),alignment:.leading)
             Spacer()
-            RoutePicker().frame(width:38,height:38).bubble()
+            if player.canPiP {
+                    Button { player.startPiP() } label: { Image(systemName:"pip.enter").iconButton() }
+                }
+                if player.canRoute { RoutePicker().frame(width:38,height:38).bubble().accessibilityLabel("AirPlay 音频输出") }
             Button { locked = true; dismiss() } label: { Image(systemName:"lock.open").iconButton() }
         }.frame(height:40)
             .overlay(alignment:.top) {
@@ -166,10 +180,25 @@ struct PlayerScreen: View {
             Button { player.pause(!player.paused); reveal() } label: {
                 Image(systemName:player.paused ? "play.fill":"pause.fill").iconButton(42).iridescent()
             }
-            Scrubber(player:player).shadow(radius:4)
+            if player.showLive {
+                Label("LIVE",systemImage:"circle.fill").font(.caption.bold()).foregroundStyle(.red)
+                if let bitrate = f.rate, bitrate.isFinite, bitrate > 0 {
+                    Text(String(format:"%.1f Mbps",bitrate)).font(Ink.mono)
+                }
+                Menu("频道") {
+                    ForEach(app.liveChannels) { channel in Button(channel.name) { app.playLive(channel) } }
+                }
+                Spacer()
+            } else { Scrubber(player:player).shadow(radius:4) }
+            if player.lineCount > 1 || player.live {
+                Menu("线路 \(player.line+1)/\(player.lineCount)") {
+                    ForEach(0..<player.lineCount,id:\.self) { i in Button("线路 \(i+1)") { player.retry(i) } }
+                }
+            }
             ZStack {
                 ForEach(Array(Panel.allCases.enumerated()),id:\.offset) { i,p in
                     let pos = NavigationOrbit.petals[i]
+                    if (!player.live || (p != .subtitles && p != .comments && p != .episodes)) && (player.native == nil || (p != .subtitles && p != .audio)) {
                     Button {
                         Motion.snappyPop.fire()
                         withAnimation(Motion.liquid) { panel = p; fan = false; dash = false }
@@ -180,6 +209,7 @@ struct PlayerScreen: View {
                         .offset(x:fan ? CGFloat(pos.0):0,y:fan ? CGFloat(pos.1):0)
                         .animation(Motion.pop.delay(fan ? 0.04*Double(i):0),value:fan)
                         .allowsHitTesting(fan).accessibilityHidden(!fan)
+                    }
                 }
                 Button {
                     Motion.snappyPop.fire()
@@ -229,15 +259,15 @@ struct PlayerScreen: View {
                         if !hold {
                             savedRate = player.speed
                             Motion.snappyPop.fire()
-                            withAnimation(Motion.pop) { hold = true; dash = false; player.rate(2) }
+                            withAnimation(Motion.pop) { hold = true; dash = false; player.rate(2,temporary:true) }
                         }
                         let dx = v?.translation.width ?? 0
                         if abs(dx)>6 && !extended { withAnimation(Motion.liquid) { extended = true } }
                         let value = min(3.0,max(1.5,2.0+Double((dx/32).rounded())*0.5))
-                        if player.speed != value { Motion.magneticTick.fire(); withAnimation(Motion.tick) { player.rate(value) } }
+                        if player.speed != value { Motion.magneticTick.fire(); withAnimation(Motion.tick) { player.rate(value,temporary:true) } }
                     }
                 }.onEnded { _ in
-                    if hold { withAnimation(Motion.pop) { player.rate(savedRate); hold = false; extended = false }; reveal() }
+                    if hold { withAnimation(Motion.pop) { player.rate(savedRate,temporary:true); hold = false; extended = false }; reveal() }
                 })
             .simultaneousGesture(DragGesture(minimumDistance:14).onChanged { drag in
                 guard !locked, panel == nil, !hold, abs(drag.translation.height) > abs(drag.translation.width) else { return }
@@ -281,7 +311,7 @@ private struct RoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
         view.tintColor = .white
-        view.prioritizesVideoDevices = true
+        view.prioritizesVideoDevices = false
         return view
     }
     func updateUIView(_ uiView: AVRoutePickerView,context: Context) {}
@@ -328,5 +358,31 @@ private struct Ripple: View {
             Text(forward ? "+15s":"−15s").font(Ink.mono.bold()).offset(y:expand ? -32:0)
         }.shadow(color:Ink.cyan,radius:8).opacity(expand ? 0:1)
             .onAppear { withAnimation(.easeOut(duration:0.68)) { expand = true } }
+    }
+}
+
+private struct NativeSurface: UIViewRepresentable {
+    final class Surface: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+    }
+    let source: AVPlayer
+    let fit: Int
+    let ready: (AVPlayerLayer) -> Void
+    func makeUIView(context: Context) -> Surface {
+        let view = Surface()
+        if let layer = view.layer as? AVPlayerLayer {
+            layer.player = source
+            layer.videoGravity = .resizeAspect
+            DispatchQueue.main.async { ready(layer) }
+        }
+        return view
+    }
+    func updateUIView(_ view: Surface, context: Context) {
+        guard let layer = view.layer as? AVPlayerLayer else { return }
+        layer.videoGravity = fit == 2 ? .resizeAspectFill : .resizeAspect
+        if layer.player !== source {
+            layer.player = source
+            DispatchQueue.main.async { ready(layer) }
+        }
     }
 }

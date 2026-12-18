@@ -11,6 +11,8 @@ struct Profile: View {
         ScrollView {
             VStack(alignment:.leading,spacing:12) {
                 archive
+                ContinueRail(portal:portal)
+                Button { open(nil) } label: { Label("网盘与文件",systemImage:"folder.badge.person.crop").font(Ink.card).padding(10) }
                 collection
                 if app.driveShelf.visible {
                     HStack {

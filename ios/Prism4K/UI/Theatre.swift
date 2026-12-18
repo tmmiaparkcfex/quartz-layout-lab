@@ -496,10 +496,10 @@ private struct HomeScreen: View {
                         }.padding(.leading,8).frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
                     }.accessibilityLabel(current.title).accessibilityIdentifier("miniReturn")
                     Button { app.play(current) } label: {
-                        Image(systemName:"play.fill").font(.system(size:12,weight:.bold))
+                        Image(systemName:app.needsSource(current) ? "plus" : "play.fill").font(.system(size:12,weight:.bold))
                             .foregroundStyle(Ink.black).frame(width:28,height:28).background(.white,in:Circle())
                             .frame(width:44,height:44).contentShape(Rectangle())
-                    }.accessibilityLabel("播放"+current.title).accessibilityIdentifier("miniPlay")
+                    }.accessibilityLabel((app.needsSource(current) ? "添加来源" : "播放")+current.title).accessibilityIdentifier("miniPlay")
                 }.frame(width:HomeStage.capsuleWidth(width)).bubble().iridescent()
                     .transition(.scale(scale:0.76,anchor:.top).combined(with:.opacity))
             }
@@ -654,7 +654,9 @@ private struct HomeScreen: View {
 
     private func actions(_ movie: Movie) -> some View {
         HStack(spacing:12) {
-            CrystalPlayButton(title:playText(movie),action:{ app.play(movie) })
+            CrystalPlayButton(title:playText(movie),action:{
+                if app.needsSource(movie) { app.show(movie,"hero"+movie.id) } else { app.play(movie) }
+            })
                 .accessibilityIdentifier("play")
             Button { app.favorite(movie) } label: {
                 Image(systemName:app.favorites.contains(movie.id) ? "star.fill":"star")
@@ -710,7 +712,7 @@ private struct HomeScreen: View {
     }
 
     func playText(_ movie: Movie) -> String {
-        if app.needsSource(movie) { return "选择播放来源" }
+        if app.needsSource(movie) { return "查看简介" }
         guard let item = app.resume(movie),let record = app.history[item.id] else { return "立即播放" }
         return "继续 · "+clockText(record.time)
     }
@@ -735,7 +737,7 @@ struct CrystalPlayButton: View {
             action()
         } label: {
             HStack(spacing:9) {
-                Image(systemName:"play.fill").font(.system(size:14,weight:.bold))
+                Image(systemName:title == "查看简介" ? "info.circle" : "play.fill").font(.system(size:14,weight:.bold))
                 Text(title).font(.system(size:15,weight:.bold)).lineLimit(1).minimumScaleFactor(0.8)
             }
             .foregroundStyle(.white).padding(.horizontal,22).frame(height:52)
@@ -767,11 +769,11 @@ struct LineProgress: View {
     }
 }
 
-private struct ContinueRail: View {
+struct ContinueRail: View {
     @EnvironmentObject var app: Cinema
     let portal: Namespace.ID
     var items: [Movie] {
-        app.catalogue.filter { m in app.history.keys.contains { $0.hasPrefix(m.id+":") } }
+        app.continuing
     }
     private func card(for movie: Movie) -> some View {
         let prefix = movie.id + ":"
@@ -791,7 +793,7 @@ private struct ContinueRail: View {
                         LineProgress(fraction:latest?.fraction ?? 0)
                     }.padding(10).background(LinearGradient(colors:[.clear,Ink.black.opacity(0.86)],startPoint:.top,endPoint:.bottom))
                 }.continuous(18)
-        }
+        }.contextMenu { Button("移除观看记录",role:.destructive) { app.forgetHistory(movie) } }
     }
     var body: some View {
         if !items.isEmpty {

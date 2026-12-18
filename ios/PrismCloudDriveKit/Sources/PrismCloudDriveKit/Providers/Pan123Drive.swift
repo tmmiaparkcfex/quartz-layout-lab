@@ -32,7 +32,7 @@ public struct Pan123Drive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
 
     public var isBound: Bool {
         guard let data = try? environment.vault.read(CredentialSession.key(for: .pan123)) else { return false }
-        return (try? JSONDecoder().decode(DriveCredential.self, from: data)) != nil
+        return (try? JSONDecoder().decode(DriveCredential.self, from: data))?.canUseOpenAPI == true
     }
     public var bound: Bool { isBound }
 
@@ -47,7 +47,7 @@ public struct Pan123Drive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
         if let client = try? config.requireClient() {
             return openAPILogin(client: client, base: base, http: http, session: session, clock: clock)
         }
-        return webQRLogin(http: http, session: session, clock: clock)
+        return AsyncStream { $0.yield(.unavailable("需要获批的开放平台配置，请重新授权")); $0.finish() }
     }
 
     private func openAPILogin(client: (id: String, secret: String), base: String, http: HTTPClient,
@@ -58,8 +58,7 @@ public struct Pan123Drive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
                 defer { stream.finish() }
                 do {
                     let token = try await Pan123Drive.fetchToken(client: client, base: base, http: http)
-                    let account = (try? await Pan123Drive.userID(token: token.accessToken, base: base, http: http))
-                        ?? "123-\(client.id.prefix(8))"
+                    let account = try await Pan123Drive.userID(token: token.accessToken, base: base, http: http)
                     let credential = DriveCredential(
                         account: WireCheck.account(account),
                         accessToken: token.accessToken,
@@ -77,103 +76,6 @@ public struct Pan123Drive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Sen
     }
 
     // MARK: Free web QR login (no developer key required)
-
-    static let webBase = "https://login.123pan.com/api/user/qr-code"
-    static let webUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Prism4K/4.5"
-
-    struct WebQR: Sendable {
-        let uniID: String
-        let content: String
-    }
-
-    private static func webHeaders(loginUUID: String = "") -> [String:String] {
-        var headers = [
-            "User-Agent": webUserAgent,
-            "Accept": "application/json",
-            "Origin": "https://login.123pan.com",
-            "Referer": "https://login.123pan.com/",
-            "app-version": "3",
-            "platform": "web"
-        ]
-        if !loginUUID.isEmpty { headers["loginuuid"] = loginUUID }
-        return headers
-    }
-
-    static func webQRBegin(http: HTTPClient) async throws -> WebQR {
-        let url = try HTTPBuild.url(webBase, path:"generate")
-        let request = try HTTPBuild.request(url, method:"GET", headers:webHeaders(loginUUID:UUID().uuidString))
-        let response = try await http.send(request)
-        guard (200..<300).contains(response.status), let object = JSONAny.object(response.data) else {
-            throw PrismError.denied
-        }
-        if let code = JSONAny.int(object,"code"), code != 200, code != 0 { throw PrismError.denied }
-        let data = JSONAny.payload(object)
-        guard let uniID = JSONAny.string(data,"uniID"), !uniID.isEmpty,
-              let rawURL = JSONAny.string(data,"url"), !rawURL.isEmpty,
-              let parsed = URL(string:rawURL), EndpointPolicy.valid(parsed),
-              parsed.scheme?.lowercased() == "https" else { throw PrismError.malformed }
-        let content = rawURL + (rawURL.contains("?") ? "&" : "?") + "env=production&uniID=\(uniID)&source=123pan&type=login"
-        guard let contentURL = URL(string:content), EndpointPolicy.valid(contentURL) else { throw PrismError.malformed }
-        return WebQR(uniID:uniID,content:contentURL.absoluteString)
-    }
-
-    static func webQRResult(_ uniID: String, http: HTTPClient) async throws -> (status: Int, token: String?) {
-        let url = try HTTPBuild.url(webBase, path:"result", query:["uniID":uniID])
-        let request = try HTTPBuild.request(url, method:"GET", headers:webHeaders())
-        let response = try await http.send(request)
-        guard (200..<300).contains(response.status), let object = JSONAny.object(response.data) else {
-            throw PrismError.denied
-        }
-        let code = JSONAny.int(object,"code")
-        let data = JSONAny.payload(object)
-        let status = JSONAny.int(data,"loginStatus") ?? 0
-        let token = JSONAny.string(data,"token") ?? JSONAny.string(data,"accessToken") ?? JSONAny.string(data,"access_token")
-        if code == 200, let token, !token.isEmpty { return (3,token) }
-        return (status,token?.isEmpty == false ? token : nil)
-    }
-
-    private func webQRLogin(http: HTTPClient, session: CredentialSession,
-                            clock: @escaping @Sendable () -> Date) -> AsyncStream<QRLoginState> {
-        AsyncStream { stream in
-            let task = Task {
-                defer { stream.finish() }
-                do {
-                    let qr = try await Pan123Drive.webQRBegin(http: http)
-                    stream.yield(.code(qr.content, URL(string:qr.content)))
-                    let deadline = clock().addingTimeInterval(180)
-                    while clock() < deadline {
-                        try Task.checkCancellation()
-                        let result = try await Pan123Drive.webQRResult(qr.uniID, http: http)
-                        if result.status == 3, let token = result.token, !token.isEmpty {
-                            let credential = DriveCredential(
-                                account:"123-\(qr.uniID.prefix(8))",
-                                accessToken:token,
-                                expiresAt:clock().addingTimeInterval(90 * 24 * 3600),
-                                extras:["web_qr":"1"]
-                            )
-                            try await session.save(credential)
-                            stream.yield(.success)
-                            return
-                        }
-                        if result.status == 2 {
-                            stream.yield(.unavailable("已取消登录，请重新扫码"))
-                            return
-                        }
-                        if result.status == 4 {
-                            stream.yield(.unavailable("二维码已过期，请重新获取"))
-                            return
-                        }
-                        try await Task.sleep(nanoseconds: 1_000_000_000)
-                    }
-                    stream.yield(.unavailable("二维码已过期，请重新获取"))
-                } catch is CancellationError {
-                } catch {
-                    stream.yield(.unavailable("123 云盘扫码未完成：\(Pan123Drive.describe(error))"))
-                }
-            }
-            stream.onTermination = { _ in task.cancel() }
-        }
-    }
 
     public func renew() async throws { _ = try await session.refreshNow() }
     public func logout() async { await session.clear() }

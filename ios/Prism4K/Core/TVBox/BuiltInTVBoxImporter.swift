@@ -1,36 +1,44 @@
 import Foundation
 
-struct TVBoxVideo: Equatable {
+struct TVBoxVideo: Equatable, Codable {
     let name: String
     let url: URL
     let drive: Drive?
     var live = false
     var logo: URL?
     var playlist = false
+    var passcode: String?
+    var group: String?
 }
 
 struct TVBoxReport {
     var videos = [TVBoxVideo]()
+    var catalogs = [URL]()
+    var liveFeeds = [URL]()
     var required = Set<Drive>()
     var android = 0, lives = 0, skipped = 0, fetched = 0
     var jsSites = 0
     var unreadable = 0, malformed = 0
+    var issue: SubscriptionNetworkIssue?
     var failed: Int { unreadable + malformed }
     var message: String {
+        if videos.isEmpty, let issue { return issue.message }
+        if videos.isEmpty && unreadable > 0 { return "子源读取失败，请检查网络、DNS 与来源可用性" }
+        if videos.isEmpty && malformed > 0 { return "子源内容格式有误，请检查订阅格式" }
         let jar = android > 0 ? "跳过 \(android) 个安卓 JAR 站点（iOS 无法执行），" : ""
         let imported = videos.isEmpty ? "未发现可导入项目":"已导入 \(videos.count) 条（直播 \(videos.filter(\.live).count) 条）"
-        let jsNote = jsSites > 0 ? "已识别 \(jsSites) 个 JS 爬虫站点。" : ""
+        let jsNote = jsSites > 0 ? "已识别 \(jsSites) 个声明式站点。" : ""
         let guidance = android > 0 ? " " + JSSpiderEngine.humanJarGuidance() : ""
         return "\(jar)发现 \(lives) 个直播源。\(imported)，另跳过 \(skipped) 项；子源解析 \(fetched) 个，读取失败 \(unreadable) 个，格式错误 \(malformed) 个。\(jsNote)未探测各条链接，未验证播放。支持苹果 CMS、T4 HTTP、JS、M3U 与 JSON。\(guidance)"
     }
     var compactNotice: String? {
         if android > 0 {
-            let live = videos.filter(\.live).count
+            let live = Set(videos.filter(\.live).map { LiveChannelGuide.canonicalName($0.name) }).count
             let prefix = live > 0 ? "已整理 \(live) 个直播频道。" : ""
             return prefix + JSSpiderEngine.humanJarGuidance()
         }
-        let live = videos.filter(\.live).count
-        let onDemand = videos.count - live
+        let live = Set(videos.filter(\.live).map { LiveChannelGuide.canonicalName($0.name) }).count
+        let onDemand = videos.filter { !$0.live }.count
         if videos.isEmpty { return nil }
         return onDemand > 0 ? "已导入 \(onDemand) 部点播" + (live > 0 ? " · \(live) 个直播频道" : "") : "已整理 \(live) 个直播频道"
     }
@@ -56,7 +64,7 @@ struct BuiltInTVBoxImporter {
         var feeds = [Feed]()
     }
     private enum Child {
-        case parsed(Page), unreadable, malformed
+        case parsed(Page), unreadable, malformed, network(SubscriptionNetworkIssue)
     }
     private func jsPage(_ result: JSSpiderResult, base: URL) -> Page {
         var page = Page()
@@ -101,23 +109,27 @@ struct BuiltInTVBoxImporter {
             guard var url = SubscriptionHTTP.resolve(address,from:base,allowScript:script), page.feeds.count < 64 else {
                 page.report.skipped += 1; return
             }
-            if cms, var parts = URLComponents(url:url,resolvingAgainstBaseURL:false) {
-                let keep = (parts.queryItems ?? []).filter { !["ac","pg"].contains($0.name) }
-                parts.queryItems = keep + [.init(name:"ac",value:"detail"),.init(name:"pg",value:"1")]
-                guard let endpoint = parts.url else { return }
-                url = endpoint
+            if live { page.report.liveFeeds.append(url) }
+            if cms { page.report.catalogs.append(url) }
+            if cms {
+                guard let first = try? Self.catalogURL(url,page:1) else { return }
+                url = first
             }
             page.feeds.append(Feed(url:url,live:live,script:script))
         }
         func add(_ link: String,_ title: String,_ label: String,_ meta: String,_ logo: String,_ channel: Bool,
                  playlist: Bool = false) {
+            let provided = link.capture(#"(?:提取码|密码|访问码)[：:\s]+([A-Za-z0-9]{4,12})"#,1)
+            let link = link.replacingPattern(#"\s*(?:提取码|密码|访问码)[：:\s]+[A-Za-z0-9]{4,12}.*$"#,with:"")
             if let linkURL = URL(string:link), let hint = DriveShelf.provider(linkURL) {
                 page.report.required.insert(hint)
             }
             guard page.report.videos.count < 2000, let url = SubscriptionHTTP.resolve(link,from:base), !seen.contains(url) else {
                 page.report.skipped += 1; return
             }
-            let drive = DriveShelf.provider(url).flatMap { (try? DriveShare($0,url:url,password:""))?.drive }
+            let provider = DriveShelf.provider(url)
+            let pass = provided ?? Self.passcode(url)
+            let drive = provider.flatMap { (try? DriveShare($0,url:url,password:pass ?? ""))?.drive }
             let hls = playlist || url.pathExtension.lowercased() == "m3u8"
             guard channel || drive != nil || hls || VideoChoice.supports(url.lastPathComponent) else {
                 page.report.skipped += 1; return
@@ -131,7 +143,7 @@ struct BuiltInTVBoxImporter {
             let suffix = ep.map { " 第\($0)集" } ?? ""
             let art = SubscriptionHTTP.resolve(logo,from:base)
             page.report.videos.append(TVBoxVideo(name:String(name.prefix(180))+suffix,url:url,drive:drive,
-                                                live:channel,logo:art,playlist:hls))
+                                                live:channel,logo:art,playlist:hls,passcode:drive == nil ? nil : pass))
             seen.insert(url)
         }
         if text.hasPrefix("#EXT") {
@@ -139,7 +151,7 @@ struct BuiltInTVBoxImporter {
             if lines.contains(where:{ $0.hasPrefix("#EXT-X-TARGETDURATION") || $0.hasPrefix("#EXT-X-STREAM-INF") ||
                 $0.hasPrefix("#EXT-X-MEDIA-SEQUENCE") || $0.hasPrefix("#EXT-X-ENDLIST") || $0.hasPrefix("#EXT-X-MAP") }) {
                 // A media/master playlist is ONE item. Never import segments.
-                if let base { add(base.absoluteString,"直播流","","","",true,playlist:true) }
+                if let base { add(base.absoluteString, text.contains("#EXT-X-ENDLIST") ? "订阅影片":"直播流","","","",!text.contains("#EXT-X-ENDLIST"),playlist:true) }
                 return page
             }
             var info: String?
@@ -153,6 +165,25 @@ struct BuiltInTVBoxImporter {
                 let fallback = entry.capture(#"tvg-name\s*=\s*["']([^"']+)["']"#,1) ?? ""
                 add(line,name.isEmpty ? fallback:name,"",entry,logo,true)
             }
+            return page
+        }
+        if !["{","[","<","/"].contains(String(text.prefix(1))) && text.contains(",") {
+            var group: String?
+            for line in text.split(whereSeparator:\.isNewline) {
+                let fields = line.split(separator:",",maxSplits:1)
+                guard fields.count == 2 else { continue }
+                let name = fields[0].trimmingCharacters(in:.whitespaces)
+                let value = fields[1].trimmingCharacters(in:.whitespaces)
+                guard !name.isEmpty else { continue }
+                if value.lowercased() == "#genre#" { group = String(name.prefix(50)); continue }
+                for part in value.split(separator:"#").prefix(32) {
+                    let route = String(part.prefix(while:{ $0 != "$" }))
+                    let old = page.report.videos.count
+                    add(route,name,"","","",true)
+                    if old < page.report.videos.count { page.report.videos[old].group = group }
+                }
+            }
+            guard !page.report.videos.isEmpty else { throw PrismError.malformed }
             return page
         }
         let object: Any
@@ -228,6 +259,52 @@ struct BuiltInTVBoxImporter {
     func extract(_ data: Data,base: URL? = nil) throws -> [TVBoxVideo] { try parse(data,base:base).report.videos }
     func load(_ input: String) async throws -> [TVBoxVideo] { try await report(input).videos }
 
+    static func passcode(_ url: URL) -> String? {
+        let keys = ["pwd","password","passcode","accesscode","receive_code","access_code"]
+        return URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?
+            .first(where:{ keys.contains($0.name.lowercased()) })?.value?.capture(#"^[a-zA-Z0-9]{4,12}$"#)
+    }
+
+    static func identity(_ value: String) -> String {
+        let input = value.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard let url = SubscriptionHTTP.resolve(input,from:nil),
+              var parts = URLComponents(url:url,resolvingAgainstBaseURL:false) else { return input.fingerprint }
+        parts.host = parts.host?.lowercased()
+        if parts.port == (parts.scheme == "https" ? 443:80) { parts.port = nil }
+        if parts.path.isEmpty { parts.path = "/" }
+        return (parts.string ?? input).fingerprint
+    }
+
+    static func catalogURL(_ root: URL, page: Int, query: String = "", ids: [String] = []) throws -> URL {
+        guard SubscriptionHTTP.allowed(root), (1...1000).contains(page),
+              var parts = URLComponents(url:root,resolvingAgainstBaseURL:false) else { throw PrismError.denied }
+        let keep = (parts.percentEncodedQuery ?? "").split(separator:"&").filter {
+            !["ac","pg","wd","ids"].contains(String($0.split(separator:"=").first ?? "").lowercased())
+        }
+        var items = [URLQueryItem(name:"ac",value:"detail"),URLQueryItem(name:"pg",value:String(page))]
+        if !query.isEmpty { items.append(.init(name:"wd",value:String(query.prefix(120)))) }
+        if !ids.isEmpty { items.append(.init(name:"ids",value:ids.joined(separator:","))) }
+        parts.queryItems = items
+        let encoded = (parts.percentEncodedQuery ?? "").replacingOccurrences(of:"+",with:"%2B")
+        parts.percentEncodedQuery = (keep.map(String.init)+[encoded]).joined(separator:"&")
+        guard let url = parts.url, SubscriptionHTTP.allowed(url) else { throw PrismError.denied }
+        return url
+    }
+    func catalog(_ endpoint: URL, page: Int, query: String) async throws -> [TVBoxVideo] {
+        let url = try Self.catalogURL(endpoint,page:page,query:query)
+        let client = SubscriptionHTTP(transport:http.transport)
+        let response = try await client.get(url)
+        let parsed = try parse(response.data,base:response.response.url ?? url)
+        if !parsed.report.videos.isEmpty { return parsed.report.videos }
+        // Search responses may omit the play field until a detail lookup.
+        guard let obj = try? JSONSerialization.jsonObject(with:response.data) as? ObjectMap else { return [] }
+        let ids = obj.rows("list").map { $0.str("vod_id","id") }.filter(Endpoint.safeID)
+        guard !ids.isEmpty else { return [] }
+        let detail = try Self.catalogURL(endpoint,page:1,ids:Array(ids.prefix(20)))
+        let reply = try await client.get(detail)
+        return try extract(reply.data,base:reply.response.url ?? detail)
+    }
+
     func report(_ input: String) async throws -> TVBoxReport {
         guard input.utf8.count <= Self.cap else { throw PrismError.malformed }
         let raw = input.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -263,7 +340,10 @@ struct BuiltInTVBoxImporter {
                                 else { return (i,.unreadable) }
                                 return (i,.parsed(jsPage(found,base:source.url)))
                             }
-                            guard let reply = try? await client.get(source.url) else { return (i,.unreadable) }
+                            let reply: Transport.Reply
+                            do { reply = try await client.get(source.url) }
+                            catch let issue as SubscriptionNetworkIssue { return (i,.network(issue)) }
+                            catch { return (i,.unreadable) }
                             guard let page = try? parse(reply.data,base:reply.response.url ?? source.url,live:source.live)
                             else { return (i,.malformed) }
                             return (i,.parsed(page))
@@ -277,13 +357,15 @@ struct BuiltInTVBoxImporter {
                 for (_,child) in pages {
                     let page: Page
                     switch child {
+                    case .network(let issue): result.issue = issue; result.unreadable += 1; continue
                     case .unreadable: result.unreadable += 1; continue
                     case .malformed: result.malformed += 1; continue
                     case .parsed(let value): page = value
                     }
                     result.fetched += 1
                     result.required.formUnion(page.report.required)
-                    result.android += page.report.android
+                    result.catalogs += page.report.catalogs.filter { !result.catalogs.contains($0) }
+                result.android += page.report.android
                     result.jsSites += page.report.jsSites
                     result.lives += page.report.lives
                     result.skipped += page.report.skipped

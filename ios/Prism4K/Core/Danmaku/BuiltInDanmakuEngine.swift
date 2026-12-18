@@ -34,14 +34,14 @@ struct BuiltInDanmakuEngine {
     static func matches(_ name: String,_ media: MediaKey,year: Int? = nil) -> Bool {
         let clean = name.replacingPattern("<[^>]+>")
         guard !extra(clean), !media.title.normalizedTitle.isEmpty else { return false }
-        if let year, year > 0, let y = media.year, Double(year) != Double(y) { return false }
+        if let year, year > 0, let y = media.year, abs(Double(year)-Double(y)) > 1 { return false }
         let stripped = clean.replacingPattern("(普通话版|国语版|原声版|粤语版)$").normalizedTitle
-        if stripped == media.title.normalizedTitle { return (media.season ?? 1) <= 1 }
+        if BuiltInTMDBScraper.titleKey(stripped) == BuiltInTMDBScraper.titleKey(media.title) { return (media.season ?? 1) <= 1 }
         let n = media.season ?? 1
         guard media.series else { return false }
         var labels = ["第\(n)季","season\(n)","s\(n)"]
         if (1...10).contains(n) { labels.append("第"+String(Array("一二三四五六七八九十")[n-1])+"季") }
-        return labels.contains { stripped == media.title.normalizedTitle+$0 }
+        return labels.contains { BuiltInTMDBScraper.titleKey(stripped) == BuiltInTMDBScraper.titleKey(media.title+$0) }
     }
     private func episode(_ label: String,_ m: MediaKey) -> Bool {
         guard !Self.extra(label) else { return false }

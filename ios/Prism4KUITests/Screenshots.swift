@@ -51,11 +51,19 @@ final class Screenshots: XCTestCase {
         proof.name = "Cold-offline-bundled"
         proof.lifetime = .keepAlways
         add(proof)
+        XCTAssertTrue(find("play").label.contains("查看简介"))
         press("play")
+        XCTAssertTrue(find("detailBack").waitForExistence(timeout:6))
+        press("detailPlay")
         XCTAssertTrue(app.staticTexts["当前仅展示影片资料，去片库添加 TVBox 订阅或媒体源即可播放"].waitForExistence(timeout:6))
         XCTAssertFalse(find("guideService").exists)
         press("guideLibrary")
         XCTAssertTrue(find("sourceTVBox").waitForExistence(timeout:6))
+        press("source-Emby")
+        XCTAssertTrue(find("serverUser").waitForExistence(timeout:5))
+        XCTAssertFalse(find("apiMode").exists)
+        press("sourceBack")
+        XCTAssertTrue(find("sourceTVBox").waitForExistence(timeout:5))
         press("sourceClose")
         for i in 0..<4 { XCTAssertTrue(find("matrix\(i)").waitForExistence(timeout:6)) }
         press("matrix0")
@@ -163,17 +171,17 @@ final class Screenshots: XCTestCase {
         XCTAssertTrue(hero.waitForExistence(timeout:15))
         Thread.sleep(forTimeInterval:0.75)
         for _ in 0..<6 {
-            if hero.label == "Sintel · 本地演示" { break }
+            if hero.label == "光谱 · 本地演示" { break }
             hero.swipeLeft()
             Thread.sleep(forTimeInterval:0.75)
         }
-        XCTAssertEqual(hero.label,"Sintel · 本地演示")
+        XCTAssertEqual(hero.label,"光谱 · 本地演示")
         let origin = hero.coordinate(withNormalizedOffset:CGVector(dx:0.52,dy:0.76))
         origin.press(forDuration:0.07,thenDragTo:origin.withOffset(CGVector(dx:0,dy:-190)),
                      withVelocity:.slow,thenHoldForDuration:0.5)
         let play = app.buttons["miniPlay"]
         XCTAssertTrue(play.waitForExistence(timeout:6))
-        XCTAssertEqual(play.label,"播放Sintel · 本地演示")
+        XCTAssertEqual(play.label,"播放光谱 · 本地演示")
         play.tap()
         XCTAssertTrue(app.descendants(matching:.any).matching(identifier:"controlHub").firstMatch.waitForExistence(timeout:15))
         Thread.sleep(forTimeInterval:1)
@@ -341,7 +349,7 @@ final class Screenshots: XCTestCase {
         tap("advanced")
         XCTAssertTrue(element("expandDanmu").waitForExistence(timeout:6))
         XCTAssertTrue(app.staticTexts["播放与字幕"].exists)
-        XCTAssertTrue(app.staticTexts["关于 Prism · 4.5.0"].exists)
+        XCTAssertTrue(app.staticTexts["关于 Prism · 4.6.0"].exists)
         XCTAssertEqual(app.buttons["中文优先"].firstMatch.value as? String,"已选")
         XCTAssertFalse(element("danmuInput").exists)
         XCTAssertFalse(element("saveDanmu").exists)
@@ -367,6 +375,11 @@ final class Screenshots: XCTestCase {
         XCTAssertTrue(app.staticTexts["请用 夸克网盘 App 扫一扫"].waitForExistence(timeout:5))
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '://'")).firstMatch.exists)
         shot("15-QRBox")
+        tap("qrRefresh")
+        XCTAssertTrue(element("qrImage").waitForExistence(timeout:5))
+        tap("driveBack")
+        XCTAssertTrue(element("drive0").waitForExistence(timeout:5))
+        tap("drive0")
         tap("qrClose")
         XCTAssertTrue(gone("qrBox"))
         navigate(3)
@@ -376,9 +389,7 @@ final class Screenshots: XCTestCase {
         tap("sourceTVBox")
         tap("subscriptionInput")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:6))
-        // A literal inline subscription is parsed and persisted by Cinema.add.
-        // No QR, account, crawler, server or playback request is involved.
-        element("subscriptionInput").typeText("#EXTM3U\n#EXTINF:-1,Demo\nhttps://pan.baidu.com/s/demo")
+        element("subscriptionInput").typeText("#EXTM3U\n#EXTINF:-1,Demo\nhttps://drive-demo.invalid/demo.m3u8")
         tap("keyboardDone")
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout:5))
         tap("importSubscription")
@@ -398,7 +409,8 @@ final class Screenshots: XCTestCase {
         shot("12-ProfileDrives")
         tap("pass0")
         XCTAssertTrue(element("qrBox").waitForExistence(timeout:6))
-        XCTAssertTrue(app.staticTexts["请用 百度网盘 App 扫一扫"].waitForExistence(timeout:5))
+        XCTAssertTrue(element("platformID").waitForExistence(timeout:5))
+        XCTAssertFalse(element("qrImage").exists)
         tap("qrClose")
         XCTAssertTrue(gone("qrBox"))
         app.terminate()

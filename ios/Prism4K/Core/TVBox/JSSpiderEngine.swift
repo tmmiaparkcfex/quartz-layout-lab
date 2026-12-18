@@ -2,9 +2,7 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
-#if canImport(JavaScriptCore)
-import JavaScriptCore
-#endif
+
 
 struct JSSpiderVideo: Equatable {
     var vodID: String?
@@ -23,10 +21,8 @@ enum JSSpiderError: Error {
     case unsupported, timeout, malformed, denied
 }
 
-/// Zero-server JS spider sandbox. On Apple platforms drpy2 / CatVod style
-/// scripts run inside an isolated `JavaScriptCore` context with a strictly
-/// allow-listed synchronous HTTP bridge and a hard 6 second budget. On
-/// non-Apple hosts only the pure parsing/policy helpers compile.
+/// A JSON reader for declarative data exports. It never evaluates scripts
+/// and exposes no callback, interpreter or network bridge to the document.
 struct JSSpiderEngine {
     var http = EngineHTTP()
     static let timeout: TimeInterval = 6
@@ -125,168 +121,21 @@ struct JSSpiderEngine {
         return SubscriptionHTTP.allowed(url) || url.scheme?.lowercased() == "https" && Endpoint.valid(url) && url.host?.lowercased() == "image.tmdb.org"
     }
 
+    // Treat these responses as inert data. No interpreter, host bridge,
+    // script evaluation or nested calls from the document.
     func discover(scriptURL: URL) async throws -> JSSpiderResult {
         let reply = try await SubscriptionHTTP(transport:http.transport).get(scriptURL)
-        guard reply.data.count <= Self.maxScriptBytes,
-              let text = String(data:reply.data,encoding:.utf8) else { throw JSSpiderError.malformed }
+        guard let text = String(data:reply.data,encoding:.utf8) else { throw JSSpiderError.malformed }
         return try await discover(script:text,scriptURL:scriptURL)
     }
-
-    func discover(script: String, scriptURL: URL?) async throws -> JSSpiderResult {
-        guard script.utf8.count <= Self.maxScriptBytes else { throw JSSpiderError.malformed }
-        #if canImport(JavaScriptCore)
-        let deadlineScript = script
-        let base = scriptURL?.absoluteString ?? ""
-        let outcome: String = try await withThrowingTaskGroup(of:String.self) { group in
-            group.addTask {
-                try await withCheckedThrowingContinuation { continuation in
-                    DispatchQueue.global(qos:.userInitiated).async {
-                        do {
-                            let value = try JSSpiderEngine.evaluate(script:deadlineScript,base:base)
-                            continuation.resume(returning:value)
-                        } catch {
-                            continuation.resume(throwing:error)
-                        }
-                    }
-                }
-            }
-            group.addTask {
-                try await Task.sleep(nanoseconds:UInt64(Self.timeout * 1_000_000_000))
-                throw JSSpiderError.timeout
-            }
-            guard let first = try await group.next() else { throw JSSpiderError.malformed }
-            group.cancelAll()
-            return first
+    func discover(script: String,scriptURL: URL) async throws -> JSSpiderResult {
+        guard Self.allowedRequest(scriptURL), script.utf8.count <= Self.maxScriptBytes else { throw JSSpiderError.denied }
+        var data = script.trimmingCharacters(in:.whitespacesAndNewlines)
+        if data.hasPrefix("export default ") { data.removeFirst("export default ".count) }
+        if data.last == ";" { data.removeLast() }
+        guard data.first == "{", let obj = try JSONSerialization.jsonObject(with:Data(data.utf8)) as? ObjectMap else {
+            throw JSSpiderError.unsupported
         }
-        if let data = outcome.data(using:.utf8),
-           let object = try? JSONSerialization.jsonObject(with:data) as? ObjectMap,
-           let error = object["__error"] as? String, !error.isEmpty {
-            throw JSSpiderError.malformed
-        }
-        return Self.parseResultJSON(outcome)
-        #else
-        throw JSSpiderError.unsupported
-        #endif
-    }
-
-    #if canImport(JavaScriptCore)
-    private static func evaluate(script: String, base: String) throws -> String {
-        guard let context = JSContext() else { throw JSSpiderError.unsupported }
-        var exceptionText: String?
-        context.exceptionHandler = { _, exception in
-            exceptionText = exception?.toString() ?? "JavaScript exception"
-        }
-        let native: @convention(block) (String, String, String, String) -> String = { address, method, headersText, body in
-            guard let url = URL(string:address), allowedRequest(url) else {
-                return #"{"error":"request_blocked"}"#
-            }
-            var request = URLRequest(url:url,timeoutInterval:6)
-            request.httpMethod = method.isEmpty ? "GET" : method.uppercased()
-            if let data = headersText.data(using:.utf8),
-               let headers = try? JSONSerialization.jsonObject(with:data) as? [String:String] {
-                for (key,value) in headers where HTTPBuildSafe.header(key,value) {
-                    request.setValue(value,forHTTPHeaderField:key)
-                }
-            }
-            if !body.isEmpty, request.httpMethod != "GET" { request.httpBody = Data(body.utf8) }
-            request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Prism4K/4.5",forHTTPHeaderField:"User-Agent")
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.httpCookieStorage = nil
-            configuration.urlCache = nil
-            configuration.timeoutIntervalForRequest = 6
-            let session = URLSession(configuration:configuration)
-            let semaphore = DispatchSemaphore(value:0)
-            var payload = Data()
-            var status = 0
-            var failure = ""
-            let task = session.dataTask(with:request) { data, response, error in
-                if let error { failure = error.localizedDescription }
-                status = (response as? HTTPURLResponse)?.statusCode ?? 0
-                payload = Data((data ?? Data()).prefix(Self.maxResponseBytes))
-                semaphore.signal()
-            }
-            task.resume()
-            if semaphore.wait(timeout:.now()+6) == .timedOut { task.cancel(); return #"{"error":"request_timeout"}"# }
-            session.finishTasksAndInvalidate()
-            if !failure.isEmpty { return #"{"error":"request_failed"}"# }
-            let text = String(data:payload,encoding:.utf8) ?? ""
-            let object: [String:Any] = ["status":status,"body":text]
-            guard let encoded = try? JSONSerialization.data(withJSONObject:object),
-                  let json = String(data:encoded,encoding:.utf8) else { return #"{"error":"encoding"}"# }
-            return json
-        }
-        context.setObject(unsafeBitCast(native,to:AnyObject.self),forKeyedSubscript:"__nativeReq" as NSString)
-        let bootstrap = #"""
-        var __prismBase = \#(String(reflecting:base));
-        function __prismCallReq(url, options) {
-            options = options || {};
-            var headers = options.headers || {};
-            var method = options.method || options.httpMethod || 'GET';
-            var body = options.body || options.data || null;
-            if (typeof body === 'object' && body !== null) { body = JSON.stringify(body); }
-            var out = JSON.parse(__nativeReq(String(url), String(method), JSON.stringify(headers), body === null ? '' : String(body)));
-            if (out.error) throw new Error(out.error);
-            return out;
-        }
-        function req(url, options) { return __prismCallReq(url, options).body; }
-        function request(url, options) { return JSON.parse(__prismCallReq(url, options).body); }
-        function fetch(url, options) {
-            try { var out = __prismCallReq(url, options);
-                return Promise.resolve({ ok: out.status >= 200 && out.status < 300, status: out.status,
-                    text: function(){ return Promise.resolve(out.body); },
-                    json: function(){ return Promise.resolve(JSON.parse(out.body)); } });
-            } catch (e) { return Promise.reject(e); }
-        }
-        function parseHtml(html) {
-            html = String(html || '');
-            var rows = [];
-            var blocks = html.split(/<(?:li|div|article)[^>]*class=["'][^"']*(?:vod|item|video)[^"']*["'][^>]*>/i);
-            for (var i = 1; i < blocks.length; i++) {
-                var b = blocks[i];
-                var title = (b.match(/title=["']([^"']+)["']/i) || b.match(/alt=["']([^"']+)["']/i) || [null,''])[1];
-                var pic = (b.match(/src=["']([^"']+)["']/i) || [null,''])[1];
-                var link = (b.match(/href=["']([^"']+)["']/i) || [null,''])[1];
-                if (title || link) rows.push({ vod_name:title, vod_pic:pic, vod_id:link, url:link });
-            }
-            if (!rows.length) {
-                var titles = html.match(/<a[^>]+href=["']([^"']+)["'][^>]*>([^<]{1,80})<\/a>/gi) || [];
-                for (var j = 0; j < Math.min(titles.length, 80); j++) {
-                    var m = titles[j].match(/href=["']([^"']+)["'][^>]*>([^<]+)</i);
-                    if (m) rows.push({ vod_name:m[2].trim(), vod_id:m[1] });
-                }
-            }
-            return { list: rows };
-        }
-        """#
-        context.evaluateScript(bootstrap)
-        context.evaluateScript(script)
-        if exceptionText != nil { throw JSSpiderError.malformed }
-        let invoke = #"""
-        (function(){
-            try {
-                if (typeof init === 'function') { try { init(); } catch (e) {} }
-                var result = null;
-                if (typeof homeContent === 'function') { result = homeContent(true); }
-                else if (typeof globalThis.homeContent === 'function') { result = globalThis.homeContent(true); }
-                else if (typeof rule === 'object' && rule !== null) { result = rule; }
-                if (result && typeof result.then === 'function') { return JSON.stringify({__error:'async_promise_unsupported'}); }
-                if (typeof result === 'string') { return result; }
-                return JSON.stringify(result === undefined ? null : result);
-            } catch (e) {
-                return JSON.stringify({__error:String(e)});
-            }
-        })()
-        """#
-        let value = context.evaluateScript(invoke)
-        if exceptionText != nil { throw JSSpiderError.malformed }
-        let output = value?.toString() ?? "{}"
-        return output
-    }
-    #endif
-}
-
-private enum HTTPBuildSafe {
-    static func header(_ key: String, _ value: String) -> Bool {
-        !key.isEmpty && !value.contains("\r") && !value.contains("\n") && key.utf8.count <= 128 && value.utf8.count <= 2048
+        return Self.parseResult(obj)
     }
 }

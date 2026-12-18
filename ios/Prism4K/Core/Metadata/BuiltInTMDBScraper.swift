@@ -63,18 +63,58 @@ struct BuiltInTMDBScraper {
         let rows = try await fetch("search/multi",["query":term,"include_adult":"false"]).rows("results")
         return rows.compactMap { card($0,type:$0.str("media_type")) }
     }
+    static func titleKey(_ title: String) -> String {
+        let folded = String(title.prefix(180)).folding(options:[.widthInsensitive,.diacriticInsensitive],locale:nil)
+        #if canImport(Darwin)
+        var key = (folded.applyingTransform(StringTransform(rawValue:"Traditional-Simplified"),reverse:false) ?? folded).normalizedTitle
+        #else
+        var key = folded.normalizedTitle
+        #endif
+        for (n,value) in ["一","二","三","四","五","六","七","八","九"].enumerated() {
+            key = key.replacingOccurrences(of:"第\(value)部",with:String(n+1))
+        }
+        return key
+    }
+    static func score(_ title: String, _ target: String) -> Double {
+        let a = titleKey(title), b = titleKey(target)
+        guard !a.isEmpty, !b.isEmpty else { return 0 }
+        if a == b { return 1 }
+        // Never choose a different sequel merely because the title is long.
+        guard a.filter(\.isNumber) == b.filter(\.isNumber) else { return 0 }
+        let base = String(title.prefix { !"：:—".contains($0) })
+        if base != title && titleKey(base) == b && b.count >= 2 { return 0.96 }
+        guard min(a.count,b.count) >= 5 else { return 0 }
+        let right = Array(b)
+        var row = Array(0...right.count)
+        for (i,left) in a.enumerated() {
+            var next = [i+1]
+            for (j,ch) in right.enumerated() {
+                next.append(min(next[j]+1,row[j+1]+1,row[j]+(left == ch ? 0:1)))
+            }
+            row = next
+        }
+        return 1 - Double(row[right.count])/Double(max(a.count,b.count))
+    }
+    static func best(_ matches: [Movie],for media: MediaKey) -> Movie? {
+        var best: Movie?, highest = 0.79
+        for item in matches.prefix(60) where (!media.series || item.media_type == "tv") &&
+            (media.year == nil || item.year == media.year) {
+            let score = max(Self.score(item.title,media.title),Self.score(item.original_title ?? "",media.title))
+            if score > highest { highest = score; best = item }
+            if highest == 1 { break }
+        }
+        return best
+    }
     func quickMatch(_ media: MediaKey) async throws -> Movie {
         try Task.checkCancellation()
         if let hit: Movie = cache.load("MetadataCache/"+media.slot+".json"), hit.eligible { return hit }
         let path = "MetadataCache/quick-"+media.searchSlot+".json"
         if let hit: Movie = cache.load(path), hit.eligible { return hit }
         guard !media.title.isEmpty else { throw PrismError.empty }
-        let matches = try await search(media.title)
-        guard let found = matches.first(where: { m in
-            let names = [m.title,m.original_title ?? ""].map(\.normalizedTitle)
-            return names.contains(media.title.normalizedTitle) && (!media.series || m.media_type == "tv") &&
-                (media.year == nil || m.year == media.year)
-        }) else { throw PrismError.empty }
+        let matches = (try? await search(media.title)) ?? []
+        guard let found = Self.best(matches,for:media) ?? Self.best(BuiltInSeedCatalog.films,for:media) else {
+            throw PrismError.empty
+        }
         try Task.checkCancellation()
         cache.save(found,path)
         return found

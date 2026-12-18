@@ -23,8 +23,32 @@ struct SubtitleService {
         let body = text.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{feff}")))
         if ext == "ass" {
             let lower = body.lowercased()
-            guard lower.hasPrefix("[script info]"), lower.contains("[events]"), lower.contains("dialogue:"),
-                  !lower.contains("[fonts]"), !lower.contains("[graphics]") else { throw PrismError.malformed }
+            guard lower.hasPrefix("[script info]"), lower.contains("[events]"), lower.contains("dialogue:") else { throw PrismError.malformed }
+            var prefix: String?, named = false, loaded = false, attachments = 0
+            for row in body.split(whereSeparator:\.isNewline) {
+                let line = row.trimmingCharacters(in:.whitespaces)
+                if line.hasPrefix("["), line.hasSuffix("]") {
+                    if prefix != nil && !loaded { throw PrismError.malformed }
+                    switch line.lowercased() {
+                    case "[fonts]": prefix = "fontname:"
+                    case "[graphics]": prefix = "filename:"
+                    default: prefix = nil
+                    }
+                    named = false; loaded = false
+                } else if let prefix, !line.isEmpty {
+                    if line.lowercased().hasPrefix(prefix) {
+                        let name = line.dropFirst(prefix.count).trimmingCharacters(in:.whitespaces)
+                        attachments += 1
+                        guard !named || loaded, attachments <= 12, !name.isEmpty, name.count <= 120,
+                              !name.contains(".."), !name.contains("/"), !name.contains("\\"), !name.contains(":") else { throw PrismError.denied }
+                        named = true; loaded = false
+                    } else {
+                        guard named, line.utf8.count <= 80, line.utf8.allSatisfy({ (33...96).contains($0) }) else { throw PrismError.malformed }
+                        loaded = true
+                    }
+                }
+            }
+            if prefix != nil && !loaded { throw PrismError.malformed }
         } else {
             // Normalize only the bounded validation prefix. Preserve the original bytes for mpv.
             let head = String(body.prefix(160)).replacingOccurrences(of:"\r\n",with:"\n")

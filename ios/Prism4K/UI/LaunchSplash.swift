@@ -70,7 +70,7 @@ struct LaunchSplash: View {
         }.ignoresSafeArea()
             .accessibilityElement(children:.ignore)
             .accessibilityLabel("Prism 启动页")
-            .accessibilityIdentifier("launchSplash")
+            .accessibilityIdentifier("launchSplash").contentShape(Rectangle()).onTapGesture { if !hold { onFinish() } }
             .task { await play() }
     }
 

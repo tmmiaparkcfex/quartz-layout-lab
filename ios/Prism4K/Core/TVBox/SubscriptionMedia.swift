@@ -1,9 +1,9 @@
 import Foundation
 
-// Do not hand an untrusted playlist to a network-enabled demuxer. Resolve
-// variants and segments through the same pinned client as the subscription.
-// Only opaque media bytes reach the existing mpv read-only callback.
+// The sequential reader below is for portable replay tests only; all native
+// playlist playback uses HLSRelay. Progressive files use the callback below.
 actor SubscriptionMedia {
+    #if !canImport(AVKit) || SWIFT_PACKAGE || DEBUG
     private let client: SubscriptionHTTP
     private var list: URL
     private var queued = [URL]()
@@ -71,6 +71,8 @@ actor SubscriptionMedia {
         return bytes
     }
 
+    #endif
+
     static func progressive(_ url: URL, client: SubscriptionHTTP = SubscriptionHTTP()) async throws -> MediaInput {
         func read(_ range: Range<Int64>) async throws -> (Data,Int64) {
             let reply = try await client.get(url,limit:range.count,range:range)
@@ -80,7 +82,23 @@ actor SubscriptionMedia {
                   size >= range.upperBound, reply.data.count == range.count else { throw PrismError.malformed }
             return (reply.data,size)
         }
-        let (_,size) = try await read(0..<1)
+        let size: Int64
+        do { size = try await read(0..<1).1 }
+        catch is CancellationError { throw CancellationError() }
+        catch PrismError.malformed {
+            // A small 200-only file can be made seekable in-memory. Never
+            // accept a partial response as a complete file or buffer without a cap.
+            let reply = try await client.get(url,limit:16*1024*1024)
+            let data = reply.data
+            guard reply.code == 200, !data.isEmpty, !data.starts(with:"#EXT".utf8), !data.starts(with:"<".utf8) else {
+                throw PrismError.malformed
+            }
+            let file = BlockFile(size:Int64(data.count)) { range in
+                guard range.lowerBound >= 0, range.upperBound <= Int64(data.count) else { throw PrismError.malformed }
+                return data.subdata(in:Int(range.lowerBound)..<Int(range.upperBound))
+            }
+            return MediaInput(address:"prism://video",file:file,subscription:true)
+        }
         let file = BlockFile(size:size) { range in
             let (bytes,n) = try await read(range)
             guard size == n else { throw PrismError.malformed }

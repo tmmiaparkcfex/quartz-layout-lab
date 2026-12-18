@@ -1,10 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Any-direction interactive back gesture. Starts from the left 44pt edge or
-/// when a horizontal pan clearly dominates vertical scrolling. The page
-/// follows the finger 1:1, shrinking into a floating rounded card with a
-/// subtle tilt; release springs back below 110pt or flings out above it.
+/// Left-edge back or pull down from the header; do not steal shelf swipes.
 struct InteractiveDismissModifier: ViewModifier {
     let onDismiss: () -> Void
     @State private var translation: CGSize = .zero
@@ -40,10 +37,9 @@ struct InteractiveDismissModifier: ViewModifier {
                     .onChanged { value in
                         guard !finished else { return }
                         if !active {
-                            let horizontal = abs(value.translation.width) > abs(value.translation.height) * 1.05
-                            let edge = value.startLocation.x <= 44
-                            guard edge || horizontal else { return }
-                            active = true
+                            guard ViewerSettings.dismissal(x:value.startLocation.x,y:value.startLocation.y,
+                                                      dx:value.translation.width,dy:value.translation.height) else { return }
+                        active = true
                         }
                         translation = value.translation
                     }
@@ -51,7 +47,8 @@ struct InteractiveDismissModifier: ViewModifier {
                         guard active, !finished else { return }
                         let distance = max(abs(value.translation.width), abs(value.translation.height))
                         let predicted = max(abs(value.predictedEndTranslation.width), abs(value.predictedEndTranslation.height))
-                        if distance >= 110 || predicted >= 190 {
+                        if ViewerSettings.dismissal(x:value.startLocation.x,y:value.startLocation.y,dx:value.translation.width,dy:value.translation.height),
+                       distance >= 110 || predicted >= 190 {
                             let dx = value.translation.width == 0 ? (value.predictedEndTranslation.width) : value.translation.width
                             let dy = value.translation.height == 0 ? (value.predictedEndTranslation.height) : value.translation.height
                             let length = max(1, hypot(dx, dy))

@@ -270,7 +270,9 @@ final class ArtworkCache: @unchecked Sendable {
         let path = "MetadataCache/Art/"+url.absoluteString.fingerprint
         let persist = headers.isEmpty && url.query == nil && (url.host == "image.tmdb.org" || PublicDiscovery.cover(url))
         if persist, let saved = cache.artwork(url.absoluteString), let pic = try? decode(saved,key,maxPixels) { return pic }
-        let bytes = try await Transport().data(req,limit:12_582_912)
+        let response = try await Transport().media(req,limit:12_582_912)
+        guard response.code == 200 else { throw PrismError.denied }
+        let bytes = response.data
         try Task.checkCancellation()
         let pic = try decode(bytes,key,maxPixels)
         if persist { try? cache.write(bytes,path) }
@@ -351,15 +353,18 @@ struct Artwork: View {
         .task(id:key) {
             image = nil
             colors = (movie.aura_colors ?? []).compactMap { Int($0.trimmingCharacters(in:CharacterSet(charactersIn:"#")),radix:16).map { Color(rgb:$0) } }
-            if let video = app.library[movie.id]?.subscription, let url = video.logo, link == url.absoluteString {
+            if let video = app.libraryEntry(for:movie.id)?.subscription, let url = video.logo, link == url.absoluteString {
                 guard let pic = try? await ArtworkCache.shared.channel(url,key), !Task.isCancelled else { return }
                 image = pic
                 return
             }
-            guard let url = URL(string:link), Endpoint.valid(url), url.scheme == "https",
-                  app.library[movie.id] != nil || url.host == "image.tmdb.org" || PublicDiscovery.cover(url) else { return }
+            guard let url = URL(string:link), Endpoint.valid(url) else { return }
             var headers = [String:String]()
-            if let entry = app.library[movie.id], link == entry.movie.poster_url { headers = entry.artHeaders }
+            if let entry = app.libraryEntry(for:movie.id), link == entry.movie.poster_url,
+               let c = app.connections.first(where:{ $0.id == entry.source }), c.kind != .tvbox,
+               let origin = try? MediaServer.base(c.address,confirmed:c.confirmedHTTP == true), origin.sameServer(url) {
+                headers = entry.artHeaders
+            } else if url.scheme != "https" || !(url.host == "image.tmdb.org" || PublicDiscovery.cover(url)) { return }
             guard let pic = try? await ArtworkCache.shared.fetch(url,headers,key,wide ? 1600:1000), !Task.isCancelled else { return }
             image = pic
             if aura && colors.count < 2 { colors = ArtworkCache.colors(pic) }

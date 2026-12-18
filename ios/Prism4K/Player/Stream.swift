@@ -11,9 +11,28 @@ struct DirectStreamTicket {
     var headers: [String:String] = [:]
     var ownedFile: CloudFileHandle?
     var allowLocalHTTP = false
+    var privateOrigin: URL?
 }
 
 enum RangedHTTP {
+    /// A redirect can select a CDN, never a new authentication authority.
+    static func publicDestination(_ url: URL, from source: URL, fields: [String:String]) -> Bool {
+        guard SubscriptionHTTP.allowed(url), source.scheme == "http" || url.scheme == "https",
+              let parts = URLComponents(url:url,resolvingAgainstBaseURL:false) else { return false }
+        let restricted = Set(["api_key","apikey","x-emby-token","x-plex-token","access_token","authorization","password"])
+        guard !(parts.queryItems ?? []).contains(where:{ restricted.contains($0.name.lowercased()) }) else { return false }
+        var decoded = url.absoluteString
+        for _ in 0..<3 {
+            for (key,value) in fields where !value.isEmpty &&
+                ["x-emby-token","x-plex-token","authorization","cookie"].contains(key.lowercased()) {
+                if decoded.contains(value) { return false }
+                if key.lowercased() == "authorization", let secret = value.split(separator:" ").last, decoded.contains(secret) { return false }
+            }
+            guard let next = decoded.removingPercentEncoding, next != decoded else { break }
+            decoded = next
+        }
+        return true
+    }
     static func publicHeaders(_ fields: [String:String]) -> [String:String] {
         fields.filter { key, value in
             if key.lowercased() == "user-agent" { return true }
@@ -30,13 +49,19 @@ enum RangedHTTP {
         guard range.lowerBound >= 0, range.upperBound > range.lowerBound,
               range.upperBound-range.lowerBound <= BlockFile.length else { throw PrismError.malformed }
         var url = ticket.url, headers = ticket.headers
+        var external = ticket.privateOrigin.map { !$0.sameServer(url) } ?? false
         var seen = Set<String>()
         let interval = "\(range.lowerBound)-\(range.upperBound-1)"
         for hop in 0...5 {
             try Task.checkCancellation()
             guard Endpoint.valid(url), seen.insert(url.standardized.absoluteString).inserted else { throw PrismError.denied }
+            if external, let root = ticket.privateOrigin {
+                guard publicDestination(url,from:root,fields:ticket.headers) else { throw PrismError.denied }
+                headers = [:]
+                if transport.protocols == nil { try await AddressLookup.preflight(url) }
+            }
             let allowedScheme = url.scheme?.lowercased() == "https" ||
-                (ticket.allowLocalHTTP && url.scheme?.lowercased() == "http" && Endpoint.isLocal(url))
+                (url.scheme == "http" && ((ticket.allowLocalHTTP && Endpoint.isLocal(url)) || ticket.privateOrigin?.sameServer(url) == true || (external && ticket.privateOrigin?.scheme == "http")))
             guard allowedScheme else { throw PrismError.denied }
             var request = URLRequest(url:url)
             for (key,value) in headers {
@@ -47,20 +72,29 @@ enum RangedHTTP {
             }
             request.setValue("identity",forHTTPHeaderField:"Accept-Encoding")
             request.setValue("bytes="+interval,forHTTPHeaderField:"Range")
-            let result = try await transport.send(request,limit:range.count,range:true)
+            let result: Transport.Reply
+            if !external && ticket.privateOrigin?.sameServer(url) == true {
+                result = try await transport.media(request,limit:range.count + 65536)
+            } else if external && url.scheme == "http" {
+                result = try await transport.media(request,limit:range.count + 65536)
+            } else { result = try await transport.send(request,limit:range.count,range:true) }
             try Task.checkCancellation()
-            if [302,307].contains(result.code) {
+            let redirects = ticket.privateOrigin == nil ? [302,307,308] : [301,302,303,307,308]
+            if redirects.contains(result.code) {
                 guard hop < 5, let location = result.response.value(forHTTPHeaderField:"Location"),
                       !location.isEmpty, !location.contains("\\"),
                       let next = URL(string:location,relativeTo:url)?.absoluteURL,
                       Endpoint.valid(next),
                       next.scheme?.lowercased() == "https" ||
-                        (ticket.allowLocalHTTP && next.scheme?.lowercased() == "http" && Endpoint.isLocal(next)) else { throw PrismError.denied }
+                        (url.scheme == "http" && next.scheme == "http" && ((ticket.allowLocalHTTP && Endpoint.isLocal(next)) || ticket.privateOrigin != nil)) else { throw PrismError.denied }
                 if !Endpoint.sameOrigin(url,next) {
-                    guard !Endpoint.isLocal(next) else { throw PrismError.denied }
+                    if let root = ticket.privateOrigin {
+                        guard !root.sameServer(next), publicDestination(next,from:url,fields:ticket.headers) else { throw PrismError.denied }
+                        external = true
+                    } else { guard !Endpoint.isLocal(next) else { throw PrismError.denied } }
                     // An allow-list, not a deny-list. Even a bounce to the original
                     // origin must never recover credentials or a signed Referer.
-                    headers = publicHeaders(headers)
+                    headers = external ? [:] : publicHeaders(headers)
                 }
                 url = next
                 continue
@@ -69,8 +103,8 @@ enum RangedHTTP {
             guard result.code == 206,
                   let header = result.response.value(forHTTPHeaderField:"Content-Range"), header.hasPrefix(prefix),
                   let size = Int64(header.dropFirst(prefix.count)), size >= range.upperBound,
-                  result.response.expectedContentLength == range.count, result.data.count == range.count,
-                  (result.response.value(forHTTPHeaderField:"Content-Encoding") ?? "identity").lowercased() == "identity"
+                  result.data.count == range.count,
+                  ["identity","gzip"].contains((result.response.value(forHTTPHeaderField:"Content-Encoding") ?? "identity").lowercased())
             else { throw PrismError.malformed }
             return (result.data,size)
         }

@@ -20,6 +20,9 @@ public struct DriveCredential: Codable, Sendable, Equatable {
         self.extras = extras
     }
 
+    public var canUseOpenAPI: Bool {
+        extras["web_qr"] == nil && !(accessToken.isEmpty || account.isEmpty) && (cookie ?? "").isEmpty
+    }
     public func needsRefresh(at now: Date, skew: TimeInterval = 60) -> Bool {
         guard let expiresAt else { return false }
         return expiresAt <= now.addingTimeInterval(skew)
@@ -56,6 +59,10 @@ public actor CredentialSession {
         loaded = true
         guard let data = try? vault.read(key) else { return nil }
         cached = try? JSONDecoder().decode(DriveCredential.self, from: data)
+        let isolated: [Drive] = [.baidu,.pan115,.pan123,.aliyun]
+        if isolated.contains(where:{ key == Self.key(for:$0) }), cached?.canUseOpenAPI != true {
+            cached = nil
+        }
         return cached
     }
 

@@ -115,15 +115,16 @@ def verify(ipa):
     images = {}
     with zipfile.ZipFile(ipa) as z:
         info = plistlib.loads(z.read(APP + "/Info.plist"))
-        if (info["CFBundleShortVersionString"], info["CFBundleVersion"]) != ("4.5.0", "45"):
+        if (info["CFBundleShortVersionString"], info["CFBundleVersion"]) != ("4.6.0", "46"):
             raise ValueError("unexpected release version")
         if info.get("CFBundleDisplayName") != "Prism":
             raise ValueError("unexpected display name")
         if info["NSAppTransportSecurity"] != {"NSAllowsLocalNetworking": True}:
             raise ValueError("unexpected transport security policy")
-        key = info.get("PrismMovieKey")
-        if key is not None and not re.fullmatch(r"[0-9a-fA-F]{32}", key):
-            raise ValueError("invalid internal TMDB configuration")
+        if "PrismMovieKey" in info or info.get("Pan115ClientID"):
+            raise ValueError("unexpected private configuration in public build")
+        if info.get("UIBackgroundModes") != ["audio"] or not info.get("CFBundleDocumentTypes"):
+            raise ValueError("missing system media declarations")
         if z.read(APP + "/Anime4K.glsl") != (Path(__file__).parents[1] / "Prism4K/Player/Anime4K.glsl").read_bytes():
             raise ValueError("shader does not match source")
         car = z.read(APP + "/Assets.car")

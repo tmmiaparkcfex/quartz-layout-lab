@@ -1,7 +1,8 @@
 import SwiftUI
 import AVFoundation
+import UniformTypeIdentifiers
 
-struct Tuning {
+struct Tuning: Codable {
     var ambilight = UserDefaults.standard.object(forKey:"ambilight") as? Bool ?? true
     var group = 0
     var scale = 1.0
@@ -13,10 +14,11 @@ struct Tuning {
     var sharp = false
     var deband = false
     var anime = false
-    var fit = 2
+    var fit = 0
 }
 
 struct ControlPanel: View {
+    @State private var importSubtitle = false
     @ObservedObject var player: Playback
     let kind: Panel
     @Binding var zoom: CGFloat
@@ -39,7 +41,16 @@ struct ControlPanel: View {
                         switch kind {
                         case .subtitles: subtitles
                         case .audio: audio
-                        case .video: video; Text("播放速度"); speed
+                        case .video:
+                            if player.native == nil { video }
+                            Text("播放速度"); speed
+                            if !player.showLive {
+                                Text("片头 · \(Int(player.introSeconds)) 秒")
+                                CrystalSlider(value:$player.introSeconds,in:0...240,step:5)
+                                Text("片尾 · \(Int(player.outroSeconds)) 秒")
+                                CrystalSlider(value:$player.outroSeconds,in:0...300,step:5)
+                                Text("按剧保存。0 秒使用服务端章节；需启用跳片头。").font(.caption)
+                            }
                         case .comments: CommentPanel(player:player)
                         case .episodes: EmptyView()
                         }
@@ -50,6 +61,14 @@ struct ControlPanel: View {
         }
     }
     @ViewBuilder var subtitles: some View {
+        Button("从文件导入 ASS / SRT") { importSubtitle = true }
+            .fileImporter(isPresented:$importSubtitle,allowedContentTypes:[.data]) { result in
+                if case .success(let url) = result { player.attach(url) }
+            }
+        ForEach(player.captions.indices,id:\.self) { index in
+            let track = player.captions[index]
+            Button("服务器字幕 · " + track.label) { player.attach(track.url,headers:track.headers) }
+        }
         Switcher(choices:["字幕轨道","在线匹配"],index:$player.tuning.group)
         Group {
             if player.tuning.group == 1 {
@@ -211,6 +230,13 @@ private struct CommentPanel: View {
             }
             if edit {
                 TextField("片名",text:$title).padding(8).pane(12)
+                let options = player.store.catalogue.filter { !$0.title.isEmpty && $0.title.localizedCaseInsensitiveContains(title) }
+                ForEach(Array(options.prefix(4))) { movie in
+                    Button(movie.title + " " + (movie.year.map(String.init) ?? "")) {
+                        player.match(MediaKey(title:movie.title,year:movie.year,season:Int(season),episode:Int(episode)))
+                        edit = false
+                    }
+                }
                 HStack {
                     TextField("季",text:$season).keyboardType(.numberPad)
                     TextField("集",text:$episode).keyboardType(.numberPad)

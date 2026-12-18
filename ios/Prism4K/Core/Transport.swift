@@ -42,13 +42,20 @@ enum Endpoint {
 // Reject oversize responses before buffering and enforce the same cap on chunked bodies.
 struct Transport {
     var protocols: [AnyClass]? = nil
+    /// Probe a media prefix even when an origin ignores Range. Never used to decode JSON.
+    var prefixOnly = false
     struct Reply {
         let data: Data
         let response: HTTPURLResponse
         var code: Int { response.statusCode }
     }
     func send(_ request: URLRequest, limit: Int = 1_048_576, range: Bool = false) async throws -> Reply {
-        let op = Transfer(limit, range:range)
+        #if DEBUG && targetEnvironment(simulator)
+        if protocols == nil && ProcessInfo.processInfo.arguments.contains(where:{ ["-PrismColdOffline","-PrismUITest"].contains($0) }) {
+            throw URLError(.notConnectedToInternet)
+        }
+        #endif
+        let op = Transfer(limit, range:range, prefixOnly:prefixOnly)
         let cfg = URLSessionConfiguration.ephemeral
         cfg.httpCookieStorage = nil
         cfg.httpShouldSetCookies = false
@@ -101,7 +108,7 @@ struct Transport {
             guard let url = parts.url, Endpoint.valid(url) else { throw PrismError.denied }
             var req = URLRequest(url:url,timeoutInterval:6)
             req.mainDocumentURL = url
-            req.setValue("Prism4K/3.4 (iPhone; iOS) URLSession",forHTTPHeaderField:"User-Agent")
+            req.setValue("Prism4K/4.6 (iPhone; iOS) URLSession",forHTTPHeaderField:"User-Agent")
             req.setValue("https://www.bilibili.com/",forHTTPHeaderField:"Referer")
             let op = Transfer(5_242_880,range:false)
             let task = session.dataTask(with:req)
@@ -168,6 +175,7 @@ struct Transport {
     private final class Transfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         let limit: Int
         let range: Bool
+        let prefixOnly: Bool
         private var body = Data()
         private var header: HTTPURLResponse?
         private var rejected = false
@@ -182,7 +190,7 @@ struct Transport {
             current?.cancel()
         }
         private var callback: CheckedContinuation<Reply,Error>?
-        init(_ cap: Int, range: Bool) { limit = cap; self.range = range }
+        init(_ cap: Int, range: Bool, prefixOnly: Bool = false) { limit = cap; self.range = range; self.prefixOnly = prefixOnly }
         func start(_ task: URLSessionDataTask, _ completion: CheckedContinuation<Reply,Error>) {
             lock.lock()
             defer { lock.unlock() }
@@ -200,16 +208,21 @@ struct Transport {
                         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
             header = response as? HTTPURLResponse
             let status = header?.statusCode ?? 0
-            if range && [302,307].contains(status) {
+            if [301,302,303,307,308].contains(status) {
                 // Location is sufficient; never follow the URLSession-proposed request.
                 completionHandler(.cancel)
                 return
             }
-            rejected = header == nil || response.expectedContentLength > limit ||
-                (range && (status != 206 || response.expectedContentLength <= 0))
+            rejected = header == nil || (!prefixOnly && response.expectedContentLength > limit) ||
+                (range && (status != 206))
             completionHandler(rejected ? .cancel : .allow)
         }
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            if prefixOnly && data.count >= limit-body.count {
+                body.append(data.prefix(limit-body.count))
+                dataTask.cancel()
+                return
+            }
             guard data.count <= limit-body.count else { rejected = true; dataTask.cancel(); return }
             body.append(data)
         }
@@ -220,9 +233,10 @@ struct Transport {
             lock.unlock()
             defer { callback = nil }
             if stopped { callback?.resume(throwing:CancellationError()); return }
-            if range, let header, [302,307].contains(header.statusCode) {
+            if let header, [301,302,303,307,308].contains(header.statusCode) {
                 callback?.resume(returning:Reply(data:Data(),response:header))
             } else if rejected { callback?.resume(throwing:PrismError.malformed) }
+            else if prefixOnly && body.count == limit, let header { callback?.resume(returning:Reply(data:body,response:header)) }
             else if let error { callback?.resume(throwing:error) }
             else if let header { callback?.resume(returning:Reply(data:body,response:header)) }
             else { callback?.resume(throwing:PrismError.malformed) }

@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-struct CommentPreferences: Equatable {
+struct CommentPreferences: Equatable, Codable {
     var enabled = UserDefaults.standard.object(forKey:"comments.enabled") as? Bool ?? true
     var area = 1
     var opacity = 0.94

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Three large blurred color volumes drifting and breathing behind the whole
 /// app, plus a subtle deterministic film grain (~2% opacity).
@@ -34,7 +35,7 @@ struct FluidBackdrop: View {
             .frame(width:w,height:h)
             .onChange(of:colors.count) { _, _ in }
             .onAppear {
-                guard !reduce else { return }
+                guard !reduce, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
                 withAnimation(.easeInOut(duration:14).repeatForever(autoreverses:true)) { drift = true }
             }
         }.ignoresSafeArea().allowsHitTesting(false)
@@ -42,27 +43,27 @@ struct FluidBackdrop: View {
 
     private func blob(_ color: Color, size: CGFloat) -> some View {
         Circle().fill(RadialGradient(colors:[color.opacity(0.88),color.opacity(0.30),.clear],center:.center,startRadius:0,endRadius:size*0.52))
-            .frame(width:size,height:size).blur(radius:56)
+            .frame(width:size,height:size)
     }
 }
 
 struct FilmGrain: View {
-    var body: some View {
-        Canvas { context, size in
+    private static let tile: UIImage = {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size:CGSize(width:96,height:96),format:format).image { output in
             var state: UInt64 = 0x9E3779B97F4A7C15
-            let step = max(4.0, sqrt((size.width * size.height) / 2200.0))
-            var y = 0.0
-            while y < size.height {
-                var x = 0.0
-                while x < size.width {
+            for y in stride(from:0,to:96,by:6) {
+                for x in stride(from:0,to:96,by:6) {
                     state = state &* 6364136223846793005 &+ 1442695040888963407
-                    let value = Double((state >> 33) & 0xFF) / 255.0
-                    let rect = CGRect(x:x,y:y,width:step*0.55,height:step*0.55)
-                    context.fill(Path(ellipseIn:rect),with:.color(value > 0.5 ? .white:.black))
-                    x += step
+                    let ink = ((state >> 33) & 1) == 1 ? UIColor.white : UIColor.black
+                    output.cgContext.setFillColor(ink.cgColor)
+                    output.cgContext.fillEllipse(in:CGRect(x:x,y:y,width:3,height:3))
                 }
-                y += step
             }
         }
+    }()
+    var body: some View {
+        Image(uiImage:Self.tile).resizable(resizingMode:.tile).accessibilityHidden(true)
     }
 }

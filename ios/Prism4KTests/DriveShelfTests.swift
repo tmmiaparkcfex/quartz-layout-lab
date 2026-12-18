@@ -86,9 +86,9 @@ final class DriveShelfTests: XCTestCase {
         let store = AccountStore(vault:vault,transport:GatewayReplay())
         XCTAssertThrowsError(try KitBridge.draft(.openlist,id:"test",secret:"fixture",address:"http://gateway.invalid"))
         // 123 and 115 now use free QR login; no developer AppID/Secret form is required.
-        XCTAssertNoThrow(try KitBridge.draft(.pan123,id:"",secret:"",address:""))
-        XCTAssertNoThrow(try KitBridge.draft(.pan115,id:"",secret:"",address:""))
-        XCTAssertNoThrow(try KitBridge.draft(.baidu,id:"",secret:"",address:""))
+        XCTAssertThrowsError(try KitBridge.draft(.pan123,id:"",secret:"",address:""))
+        XCTAssertThrowsError(try KitBridge.draft(.pan115,id:"",secret:"",address:""))
+        XCTAssertThrowsError(try KitBridge.draft(.baidu,id:"",secret:"",address:""))
         let draft = try KitBridge.draft(.openlist,id:"test",secret:"fixture",address:"https://gateway.invalid",transport:GatewayReplay())
         XCTAssertThrowsError(try store.commit(draft))
         for await state in draft.login() {

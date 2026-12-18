@@ -12,12 +12,22 @@ struct AddSource: View {
     @State private var folder = false
     @State private var require4K = false
     @State private var enrich = true
+    @State private var advanced = false
+    @State private var api = false
+    @State private var clientName = "Prism"
+    @State private var confirmed = false
     var body: some View {
         ZStack(alignment:.bottom) {
             Color(rgb:0x040508).opacity(0.30).ignoresSafeArea().onTapGesture { close() }
             ScrollView {
             VStack(spacing:18) {
                 HStack {
+                    if kind != nil {
+                        Button {
+                            task?.cancel(); kind = nil; status = ""; entry = Connection(kind:.local)
+                            advanced = false; api = false; confirmed = false
+                        } label: { Image(systemName:"chevron.left").iconButton() }.accessibilityLabel("返回来源列表").accessibilityIdentifier("sourceBack")
+                    }
                     Text(kind?.rawValue ?? "添加来源").font(Ink.section)
                     Spacer()
                     Button { close() } label: { Image(systemName:"xmark").iconButton() }.accessibilityIdentifier("sourceClose")
@@ -83,7 +93,7 @@ struct AddSource: View {
             TextField("订阅地址、JSON 或 M3U",text:$entry.address,axis:.vertical)
                 .accessibilityIdentifier("subscriptionInput")
                 .lineLimit(2...4).padding(12).pane(16).textInputAutocapitalization(.never).autocorrectionDisabled()
-            Text("苹果 CMS · T4 HTTP · JS 爬虫 · M3U · JSON。安卓 JAR 不支持；导入后将自动去重合并直播频道。仅添加信任的订阅，HTTP 明文可能被篡改。").font(.caption).foregroundStyle(Ink.secondary)
+            Text("苹果 CMS · T4 HTTP · 声明式 JS · M3U · JSON。安卓 JAR 不支持；导入后将自动去重合并直播频道。仅添加信任的订阅，HTTP 明文可能被篡改。").font(.caption).foregroundStyle(Ink.secondary)
             CrystalToggle("仅保留 4K 片源",isOn:$require4K).accessibilityIdentifier("filter4K")
             CrystalToggle("使用 TMDB 海报与在线字幕",isOn:$enrich)
             Button {
@@ -93,20 +103,44 @@ struct AddSource: View {
         }
     }
     func fields(_ type: Connection.Kind) -> some View {
-        let user = type == .smb || type == .dav
+        let server = type == .emby || type == .jellyfin
+        let user = type == .smb || type == .dav || (server && !api)
         return VStack(spacing:12) {
-            TextField(type == .smb ? "smb://主机/共享名/目录" : "https://服务器/服务根路径",text:$entry.address).padding().pane(16)
-            if user { TextField("用户名",text:$entry.username).padding().pane(16) }
+            TextField(type == .smb ? "主机/共享名/目录" : "服务器地址（可含服务路径）",text:$entry.address).keyboardType(.URL).padding().pane(16).accessibilityIdentifier("serverAddress")
+                .onChange(of:entry.address) { _ in confirmed = false }
+            if user { TextField("用户名",text:$entry.username).padding().pane(16).accessibilityIdentifier("serverUser") }
             SecureField(user ? "密码" : "专用 API Token",text:$entry.secret).padding().pane(16)
-            Text("仅保存在此设备的钥匙串中").font(.caption).foregroundStyle(Ink.secondary)
-            Button { connect(entry) } label: { Text("连接媒体库").cta() }
+            if server {
+                DisclosureGroup("高级选项",isExpanded:$advanced) {
+                    CrystalToggle("使用专用 API Token",isOn:$api).accessibilityIdentifier("apiMode").onChange(of:api) { _ in entry.secret = "" }
+                    TextField("本客户端名称",text:$clientName).padding().pane(16)
+                }
+                Text("登录后仅将令牌和用户编号存入本机钥匙串，不保存登录密码。").font(.caption).foregroundStyle(Ink.secondary)
+            }
+            if entry.address.trimmingCharacters(in:.whitespaces).lowercased().hasPrefix("http://") {
+                CrystalToggle("知悉 HTTP 明文传输风险，仍要连接",isOn:$confirmed)
+            }
+            Button {
+                entry.confirmedHTTP = confirmed
+                entry.clientName = clientName
+                connect(entry)
+                if server { entry.secret = ""; entry.username = "" }
+            } label: { Text("连接媒体库").cta() }
         }.autocorrectionDisabled().textInputAutocapitalization(.never)
     }
     func connect(_ value: Connection) {
         task?.cancel()
         status = "正在连接…"
         task = Task {
-            do { try await app.add(value) }
+            do {
+                var draft = value
+                try await draft.authorize(api:api)
+                try Task.checkCancellation()
+                try await app.add(draft)
+            }
+            catch let failure as MediaServerError { if !Task.isCancelled { status = failure.reason } }
+            catch is CancellationError { return }
+            catch let issue as SubscriptionNetworkIssue { status = issue.message }
             catch let failure as ImportFailure { status = failure.detail }
             catch PrismError.malformed where value.kind == .tvbox { status = "无法解析订阅，请核对 CMS、T4、M3U 或 JSON 格式与大小" }
             catch PrismError.denied where value.kind == .tvbox { status = "订阅不可访问或地址受限，请检查公开 HTTP / HTTPS 地址及重定向" }
@@ -202,7 +236,7 @@ struct MoreSettings: View {
     }
     private var credits: some View {
         VStack(alignment:.leading,spacing:10) {
-            Text("关于 Prism · 4.5.0").font(Ink.section).foregroundStyle(.white)
+            Text("关于 Prism · 4.6.0").font(Ink.section).foregroundStyle(.white)
             // Original, unaltered blue_short from https://www.themoviedb.org/about/logos-attribution
             Image("TMDBMark").renderingMode(.original).resizable().scaledToFit().frame(width:108)
                 .accessibilityLabel("TMDB")

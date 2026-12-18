@@ -31,7 +31,7 @@ public struct BaiduDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Send
 
     public var isBound: Bool {
         guard let data = try? environment.vault.read(CredentialSession.key(for: .baidu)) else { return false }
-        return (try? JSONDecoder().decode(DriveCredential.self, from: data)) != nil
+        return (try? JSONDecoder().decode(DriveCredential.self, from: data))?.canUseOpenAPI == true
     }
     public var bound: Bool { isBound }
 
@@ -60,7 +60,7 @@ public struct BaiduDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Send
         if let client = try? config.requireClient() {
             return oauthLogin(client: client, http: http, session: session, clock: clock)
         }
-        return webQRLogin(http: http, session: session, clock: clock)
+        return AsyncStream { $0.yield(.unavailable("需要获批的开放平台配置，请重新授权")); $0.finish() }
     }
 
     private func oauthLogin(client: (id: String, secret: String), http: HTTPClient,
@@ -104,169 +104,6 @@ public struct BaiduDrive: PersonalDriveBrowser, AuthorizedDrive, @unchecked Send
     // MARK: Free web Passport QR login
 
     static let webUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Prism4K/4.5"
-    static let webQRBase = "https://passport.baidu.com/v2/api/getqrcode"
-    static let webChannelURL = "https://passport.baidu.com/channel/unicast"
-
-    struct WebQR: Sendable {
-        let sign: String
-        let imageURL: URL
-        let contentURL: URL
-    }
-
-    static func stripJSONP(_ data: Data) -> Data {
-        guard let text = String(data:data,encoding:.utf8)?.trimmingCharacters(in:.whitespacesAndNewlines) else { return data }
-        if text.hasPrefix("{") || text.hasPrefix("[") { return data }
-        if let start = text.firstIndex(of:"("), let end = text.lastIndex(of:")"), start < end {
-            let inner = text[text.index(after:start)..<end]
-            return Data(inner.utf8)
-        }
-        return data
-    }
-
-    static func webQRCode(_ data: Data) throws -> WebQR {
-        guard let object = try? JSONSerialization.jsonObject(with:stripJSONP(data)) as? [String:Any] else {
-            throw PrismError.malformed
-        }
-        if let errno = JSONAny.int(object,"errno"), errno != 0 { throw PrismError.denied }
-        guard let sign = JSONAny.string(object,"sign"), !sign.isEmpty,
-              let rawImage = JSONAny.string(object,"imgurl"), !rawImage.isEmpty,
-              let imageURL = URL(string: rawImage.hasPrefix("http") ? rawImage : "https://" + rawImage.trimmingCharacters(in:CharacterSet(charactersIn:"/"))),
-              EndpointPolicy.valid(imageURL), imageURL.scheme?.lowercased() == "https",
-              let host = imageURL.host?.lowercased(), host == "passport.baidu.com" || host.hasSuffix(".baidu.com") else {
-            throw PrismError.malformed
-        }
-        let content = "https://passport.baidu.com/v2/api/qrcode?sign=\(sign)&lp=pc&qrloginfrom=pc"
-        guard let contentURL = URL(string:content), EndpointPolicy.valid(contentURL) else { throw PrismError.malformed }
-        return WebQR(sign:sign,imageURL:imageURL,contentURL:contentURL)
-    }
-
-    static func webQRBegin(http: HTTPClient) async throws -> WebQR {
-        var components = URLComponents(string:webQRBase)!
-        components.queryItems = [URLQueryItem(name:"lp",value:"pc"),URLQueryItem(name:"qrloginfrom",value:"pc")]
-        guard let url = components.url else { throw PrismError.configuration }
-        let request = try HTTPBuild.request(url, method:"GET", headers: [
-            "User-Agent": webUserAgent, "Accept": "application/json", "Referer": "https://pan.baidu.com/"
-        ])
-        let response = try await http.send(request)
-        guard response.status == 200 else { throw PrismError.denied }
-        return try webQRCode(response.data)
-    }
-
-    static func webQRPollStatus(_ sign: String, http: HTTPClient) async throws -> (status: Int, cookie: String?) {
-        var components = URLComponents(string:webChannelURL)!
-        components.queryItems = [
-            URLQueryItem(name:"channel_id",value:sign),
-            URLQueryItem(name:"tpl",value:"netdisk")
-        ]
-        guard let url = components.url else { throw PrismError.configuration }
-        let request = try HTTPBuild.request(url, method:"GET", headers: [
-            "User-Agent": webUserAgent, "Accept": "application/json", "Referer": "https://pan.baidu.com/"
-        ])
-        let response = try await http.send(request)
-        guard (200..<300).contains(response.status),
-              let outer = try? JSONSerialization.jsonObject(with:stripJSONP(response.data)) as? [String:Any] else {
-            throw PrismError.malformed
-        }
-        if let errno = JSONAny.int(outer,"errno"), errno != 0 { return (0,nil) }
-        let raw = outer["channel_v"]
-        var inner: [String:Any] = [:]
-        if let dict = raw as? [String:Any] { inner = dict }
-        else if let text = raw as? String, let data = text.data(using:.utf8),
-                let parsed = try? JSONSerialization.jsonObject(with:data) as? [String:Any] { inner = parsed }
-        else if let text = raw as? String {
-            // Query-string style channel_v (status=0&v=...)
-            var parsed = [String:Any]()
-            for pair in text.split(separator:"&") {
-                let parts = pair.split(separator:"=",maxSplits:1,omittingEmptySubsequences:false)
-                if parts.count == 2 {
-                    let key = String(parts[0]).removingPercentEncoding ?? String(parts[0])
-                    let value = String(parts[1]).removingPercentEncoding ?? String(parts[1])
-                    parsed[key] = value
-                }
-            }
-            inner = parsed
-        }
-        let status = JSONAny.int(inner,"status") ?? 0
-        let v = JSONAny.string(inner,"v")
-        let direct = JSONAny.string(inner,"bduss") ?? JSONAny.string(inner,"BDUSS")
-        var cookie: String?
-        if let direct, !direct.isEmpty {
-            let stoken = JSONAny.string(inner,"stoken") ?? JSONAny.string(inner,"STOKEN")
-            cookie = "BDUSS=\(direct)" + (stoken.map { "; STOKEN=\($0)" } ?? "")
-        } else if let v, !v.isEmpty, v.contains("=") {
-            cookie = v
-        } else if let setCookie = HTTPBuild.cookieHeader(from:response), setCookie.lowercased().contains("bduss") {
-            cookie = setCookie
-        }
-        return (status, cookie)
-    }
-
-    static func webQRExchange(_ qr: WebQR, http: HTTPClient) async throws -> String {
-        var components = URLComponents(string:"https://passport.baidu.com/v2/api/bdusslogin")!
-        components.queryItems = [
-            URLQueryItem(name:"tpl",value:"netdisk"),
-            URLQueryItem(name:"u",value:"https://pan.baidu.com/disk/home"),
-            URLQueryItem(name:"channel_id",value:qr.sign)
-        ]
-        guard let url = components.url else { throw PrismError.configuration }
-        let request = try HTTPBuild.request(url, method:"GET", headers: [
-            "User-Agent": webUserAgent, "Accept": "application/json", "Referer": "https://pan.baidu.com/"
-        ])
-        let response = try await http.send(request)
-        if (200..<300).contains(response.status), let cookie = HTTPBuild.cookieHeader(from:response),
-           cookie.lowercased().contains("bduss") { return cookie }
-        throw PrismError.denied
-    }
-
-    private func webQRLogin(http: HTTPClient, session: CredentialSession,
-                            clock: @escaping @Sendable () -> Date) -> AsyncStream<QRLoginState> {
-        AsyncStream { stream in
-            let task = Task {
-                defer { stream.finish() }
-                do {
-                    let qr = try await BaiduDrive.webQRBegin(http: http)
-                    stream.yield(.code(qr.sign, qr.imageURL))
-                    let deadline = clock().addingTimeInterval(180)
-                    while clock() < deadline {
-                        try Task.checkCancellation()
-                        let poll: (status: Int, cookie: String?)
-                        do { poll = try await BaiduDrive.webQRPollStatus(qr.sign, http: http) }
-                        catch let error as URLError where error.code == .timedOut { continue }
-                        if let cookie = poll.cookie, !cookie.isEmpty {
-                            let credential = DriveCredential(
-                                account:"baidu-\(qr.sign.prefix(8))",
-                                expiresAt:clock().addingTimeInterval(30 * 24 * 3600),
-                                cookie:cookie,
-                                extras:["web_qr":"1"]
-                            )
-                            try await session.save(credential)
-                            stream.yield(.success)
-                            return
-                        }
-                        if poll.status != 0 {
-                            let cookie = try await BaiduDrive.webQRExchange(qr, http: http)
-                            let credential = DriveCredential(
-                                account:"baidu-\(qr.sign.prefix(8))",
-                                expiresAt:clock().addingTimeInterval(30 * 24 * 3600),
-                                cookie:cookie,
-                                extras:["web_qr":"1"]
-                            )
-                            try await session.save(credential)
-                            stream.yield(.success)
-                            return
-                        }
-                        try await Task.sleep(nanoseconds: 1_000_000_000)
-                    }
-                    stream.yield(.unavailable("二维码已过期，请重新获取"))
-                } catch is CancellationError {
-                } catch {
-                    stream.yield(.unavailable("百度网盘扫码未完成：\(BaiduDrive.describe(error))"))
-                }
-            }
-            stream.onTermination = { _ in task.cancel() }
-        }
-    }
-
     public func renew() async throws { _ = try await session.refreshNow() }
     public func logout() async { await session.clear() }
 

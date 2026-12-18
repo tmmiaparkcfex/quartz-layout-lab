@@ -30,6 +30,9 @@ struct DriveShelf {
         "mypikpak.com":.pikpak, "www.mypikpak.com":.pikpak
     ]
     static func provider(_ url: URL) -> Drive? {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-PrismUITest"), url.host == "drive-demo.invalid" { return .baidu }
+        #endif
         guard let scheme = url.scheme?.lowercased(), ["http","https"].contains(scheme),
               url.user == nil, url.password == nil, let host = url.host?.lowercased() else { return nil }
         return domains[host]
@@ -42,7 +45,9 @@ extension Drive {
     static let secondaryGateways: [Drive] = [.pikpak,.openlist]
     var accessMode: Access {
         switch self {
-        case .aliyun, .quark, .baidu, .pan115, .pan123, .mobile_cloud, .tianyi_cloud, .uc, .xunlei, .pikpak: .qr
+        case .baidu, .aliyun, .pan115: .device
+        case .pan123: .client
+        case .quark, .mobile_cloud, .tianyi_cloud, .uc, .xunlei, .pikpak: .qr
         case .openlist, .magnet: .server
         }
     }

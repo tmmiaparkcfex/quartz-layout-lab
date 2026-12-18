@@ -61,12 +61,15 @@ struct Episode: Codable {
     var still_url: String?
     var intro_start_sec: Double?
     var intro_end_sec: Double?
+    var creditsStart: Double?
+    var serverID: String?
     var number: Int { episode_number ?? episode ?? 1 }
 }
 struct Season: Codable {
     var season_number: Int?
     var season: Int?
     var episodes: [Episode]
+    var serverID: String?
     var number: Int { season_number ?? season ?? 1 }
 }
 struct ActorCredit: Codable { var name: String; var profile_url: String?; var character: String? }
@@ -98,6 +101,7 @@ struct Movie: Codable, Identifiable {
     var localID: String? = nil
     var fileSeason: Int?
     var fileEpisode: Int?
+    var seriesKey: String?
     enum CodingKeys: String, CodingKey {
         case catalogSource, doubanID
         case tmdb_id, media_type, title, original_title, logo_url, backdrop_url, poster_url

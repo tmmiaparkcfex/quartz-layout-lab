@@ -114,12 +114,12 @@ extension Cinema {
         favorites = Set((films + Array(selection.prefix(6))).map(\.id))
         watched = Set(films.prefix(2).map(\.id))
         guard let url = Bundle.main.url(forResource:"sim-clip",withExtension:"mp4") else { return }
-        var clip = Movie(tmdb_id:0,media_type:"movie",title:"Sintel · 本地演示")
+        var clip = Movie(tmdb_id:0,media_type:"movie",title:"光谱 · 本地演示")
         clip.localID = "snapshot-sintel"
         clip.year = 2010
         clip.poster_url = art("l98Zns4oQe1BSvbF4hJ8oL6VSf0",size:"w780")
         clip.backdrop_url = clip.poster_url
-        clip.overview = "Blender Foundation · Sintel 官方预告片。弹幕为本地演示。"
+        clip.overview = "离线生成的测试图样和音轨。弹幕为本地演示。"
         library[clip.id] = LibraryEntry(movie:clip,source:"test",input:.fixture(url),artHeaders:[:])
         // Simulator-only live fixtures used to verify 16:9 live hall and
         // duplicate channel merging (3 安徽卫视 lines + 3 other channels).

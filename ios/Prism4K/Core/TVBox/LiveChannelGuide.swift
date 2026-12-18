@@ -91,7 +91,7 @@ enum LiveChannelGuide {
         let channels = buckets.map { bucket -> LiveChannel in
             let canonical = canonicalName(bucket.raws.first ?? bucket.key)
             let name = displayName(canonical,rawNames:bucket.raws)
-            let group = group(for:canonical,rawNames:bucket.raws)
+            let group = bucket.sources.first?.group ?? group(for:canonical,rawNames:bucket.raws)
             let logo = bucket.logo ?? bucket.sources.compactMap(\.logo).first
             return LiveChannel(id:bucket.key,name:name,group:group,logoURL:logo,sources:bucket.sources)
         }
@@ -106,7 +106,9 @@ enum LiveChannelGuide {
     }
 
     static func grouped(_ channels: [LiveChannel]) -> [LiveChannelGroup] {
-        groups.compactMap { title in
+        var titles = groups
+        for channel in channels where !titles.contains(channel.group) { titles.append(channel.group) }
+        return titles.compactMap { title in
             let items = channels.filter { $0.group == title }
             return items.isEmpty ? nil : LiveChannelGroup(id:title,title:title,items:items)
         }

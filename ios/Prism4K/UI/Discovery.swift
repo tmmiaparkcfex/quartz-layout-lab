@@ -55,9 +55,6 @@ extension Cinema {
     }
     var savedMovies: [Movie] {
         var seen = Set<String>()
-        if hasRealUserSource {
-            return realUserMovies.filter { favorites.contains($0.id) && seen.insert($0.id).inserted }
-        }
         return (catalogue + BuiltInSeedCatalog.films + favoriteCards).filter { favorites.contains($0.id) && seen.insert($0.id).inserted }
     }
 }
@@ -65,6 +62,11 @@ extension Cinema {
 struct Garage: View {
     @EnvironmentObject var app: Cinema
     let portal: Namespace.ID
+    @State private var renameID: String?
+    @State private var name = ""
+    @State private var pages = [String:Int]()
+    @State private var viewRef: MediaCatalog.ViewRef?
+    @State private var busy = false
     @State private var choice = 0
     @State private var source: String?
     @State private var noticeExpanded = false
@@ -81,20 +83,24 @@ struct Garage: View {
     }
     var body: some View {
         let library = app.wall
-        let saved = app.savedMovies.filter { $0.localID == nil }
+        let saved = app.savedMovies.filter { app.library[$0.id] == nil }
         let all = library + saved
         let groupsByID = Dictionary(grouping:app.library.values,by:\.source)
         let total = Set(groupsByID.keys).union(app.connections.map(\.id)).count + (saved.isEmpty ? 0:1)
         let filtered = all.filter { movie in
-            let belongs = source == "saved" ? movie.localID == nil : (source == nil || app.library[movie.id]?.source == source)
-            return belongs && app.matches(movie,lens:choice)
+            let belongs = source == "saved" ? app.favorites.contains(movie.id) : (source == nil || app.library[movie.id]?.source == source)
+            let inView = viewRef == nil || app.library[movie.id]?.serverView == viewRef
+            return belongs && inView && app.matches(movie,lens:choice)
+        }.sorted { lhs,rhs in
+            guard source != nil else { return false }
+            return (app.library[lhs.id]?.serverOrder ?? Int.max) < (app.library[rhs.id]?.serverOrder ?? Int.max)
         }
         ScrollView {
             VStack(alignment:.leading,spacing:18) {
                 HStack {
                     VStack(alignment:.leading,spacing:5) {
                         Text("片库").font(Ink.hero)
-                        Text("\(all.count) 部影片  ·  \(total) 个来源").font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.8))
+                        Text(ViewerSettings.counts(library.count,app.liveChannels.count,total)).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.8))
                     }
                     Spacer()
                     Button { add() } label: {
@@ -128,16 +134,14 @@ struct Garage: View {
                                 .fixedSize(horizontal:false,vertical:true).padding(.top,2)
                                 .transition(.opacity.combined(with:.move(edge:.top)))
                         }
-                    }.padding(.horizontal,12).padding(.vertical,9).bubble().overlay(Capsule().strokeBorder(Ink.cyan.opacity(0.18),lineWidth:0.6))
+                    }.fixedSize(horizontal:false,vertical:true).padding(14).aurora(Ink.cyan,18)
                 }
                 ScrollView(.horizontal) {
                     HStack(spacing:10) {
                         ForEach(app.connections) { c in
                             badge(c.id,c.label,c.kind.icon,groupsByID[c.id]?.count ?? 0,app.online.contains(c.id),Ink.cyan)
                                 .accessibilityIdentifier(c.kind == .tvbox ? "savedSubscription":"savedSource")
-                                .contextMenu {
-                                    Button("移除本机连接",role:.destructive) { source = nil; app.remove(c.id) }
-                                }
+                                .contextMenu { sourceActions(c) }
                         }
                         ForEach(groupsByID.keys.filter { key in !app.connections.contains { $0.id == key } }.sorted(),id:\.self) { key in
                             badge(key,"本地文件","folder.fill",groupsByID[key]?.count ?? 0,true,Ink.cyan)
@@ -151,9 +155,17 @@ struct Garage: View {
                         }.accessibilityIdentifier("tvbox")
                     }
                 }.scrollIndicators(.hidden).scrollDismissesKeyboard(.interactively)
+                if let connection = app.connections.first(where:{ $0.id == source }) {
+                    controls(connection,entries:groupsByID[connection.id] ?? [])
+                }
                 Lenses(choice:$choice)
+                    .alert("来源名称",isPresented:Binding(get:{ renameID != nil },set:{ if !$0 { renameID = nil } })) {
+                        TextField("名称",text:$name)
+                        Button("保存") { if let id = renameID { app.rename(id,name) } }
+                        Button("取消",role:.cancel) {}
+                    }
                 if library.isEmpty && app.connections.isEmpty && source == nil && choice == 0 { matrix }
-                if choice == 5 {
+                if choice == 5 || (choice == 0 && filtered.isEmpty && !app.liveChannels.isEmpty) {
                     if app.liveChannels.isEmpty {
                         VStack(spacing:10) {
                             Image(systemName:"antenna.radiowaves.left.and.right").font(.largeTitle).foregroundStyle(Ink.cyan)
@@ -180,9 +192,58 @@ struct Garage: View {
         }.scrollDismissesKeyboard(.interactively).refreshable { await app.refreshLibraries() }
     }
 
+    @ViewBuilder private func sourceActions(_ c: Connection) -> some View {
+        Button("刷新") {
+            Task {
+                busy = true
+                defer { busy = false }
+                do {
+                    try await app.add(c,refresh:true)
+                    pages = pages.filter { !$0.key.hasPrefix(c.id) }
+                    viewRef = nil
+                } catch { app.notice("刷新失败，保留现有片库") }
+            }
+        }
+        Button("改名") { name = c.label; renameID = c.id }
+        Button("移除本机连接",role:.destructive) { source = nil; viewRef = nil; app.remove(c.id) }
+    }
+    private func controls(_ c: Connection,entries: [LibraryEntry]) -> some View {
+        let views = Set(entries.compactMap(\.serverView)).sorted { $0.name < $1.name }
+        return VStack(alignment:.leading,spacing:8) {
+            if !views.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack {
+                        Button("全部媒体库") { viewRef = nil }.foregroundStyle(viewRef == nil ? Ink.cyan : Ink.primary)
+                        ForEach(views) { ref in
+                            Button(ref.name) { viewRef = ref }.foregroundStyle(viewRef == ref ? Ink.cyan : Ink.primary)
+                        }
+                    }.padding(10)
+                }.scrollIndicators(.hidden)
+            }
+            HStack(spacing:18) {
+                sourceActions(c)
+                if c.catalogs?.isEmpty == false || (c.isMediaServer && (views.isEmpty || viewRef != nil)) {
+                    Button("下一页") {
+                        let selected = viewRef, key = c.id + ":" + (viewRef?.id ?? "")
+                        let page = (pages[key] ?? 1) + 1
+                        busy = true
+                        Task {
+                            defer { busy = false }
+                            let next: [Movie]
+                            if c.isMediaServer { next = await app.serverPage(page,source:c.id,view:selected) }
+                            else { next = await app.catalogPage(page,query:"",source:c.id) }
+                            if next.isEmpty { app.notice("没有更多可用项目") } else { pages[key] = page }
+                        }
+                    }
+                }
+                if busy { ProgressView() }
+            }.font(.subheadline.bold()).padding(12).aurora(Ink.cyan,16).disabled(busy)
+        }
+    }
+
     private func badge(_ id: String,_ title: String,_ icon: String,_ count: Int,_ active: Bool,_ tint: Color) -> some View {
         Button {
-            withAnimation(Motion.tick) { source = source == id ? nil:id; choice = 0 }
+            withAnimation(Motion.tick) { source = source == id ? nil:id; choice = 0; viewRef = nil }
         } label: {
             VStack(alignment:.leading,spacing:7) {
                 HStack(spacing:8) {
@@ -219,6 +280,10 @@ struct Garage: View {
 }
 
 struct Finder: View {
+    @State private var subscribed = [Movie]()
+    @State private var serverHits = [Movie]()
+    @State private var serverPage = 1
+    @State private var page = 1
     @EnvironmentObject var app: Cinema
     let portal: Namespace.ID
     @State private var query = ""
@@ -247,7 +312,7 @@ struct Finder: View {
             $0.title.localizedCaseInsensitiveContains(term) || $0.original_title?.localizedCaseInsensitiveContains(term) == true
         }
         var seen = Set<String>()
-        let remoteHits = app.hasRealUserSource ? [] : remote
+        let remoteHits = remote
         return (local.filter { $0.localID != nil } + remoteHits + local).filter { app.matches($0,lens:choice) && seen.insert($0.id).inserted }
     }
     var body: some View {
@@ -284,23 +349,63 @@ struct Finder: View {
                 ScrollView {
                     LazyVStack(alignment:.leading,spacing:12) {
                         let found = hits
-                        ForEach(found) { m in result(m) }
-                        if found.isEmpty && !loading { Text("暂无匹配影片").foregroundStyle(Ink.secondary) }
-                    }.padding(.bottom,144)
+                    let local = found.filter { $0.localID != nil }
+                    let online = found.filter { $0.localID == nil }
+                    let channels = app.liveChannels.filter { $0.name.localizedCaseInsensitiveContains(term) }
+                    if !local.isEmpty { Text("片库").font(Ink.section); ForEach(local) { m in result(m) } }
+                    if (choice == 0 || choice == 5) && !channels.isEmpty {
+                        Text("直播频道").font(Ink.section)
+                        ForEach(channels) { channel in
+                            Button { app.playLive(channel) } label: { Label(channel.name,systemImage:"play.tv").padding(10) }
+                        }
+                    }
+                    if !serverHits.isEmpty && choice != 5 {
+                        Text("媒体服务器").font(Ink.section)
+                        ForEach(serverHits) { m in result(m) }
+                        Button("媒体库下一页") {
+                            Task {
+                                let search = term
+                                let more = await app.serverPage(serverPage+1,query:search)
+                                guard term == search, !more.isEmpty else { return }
+                                serverPage += 1; serverHits = more
+                            }
+                        }
+                    }
+                    if !subscribed.isEmpty && choice != 5 {
+                        Text("订阅点播").font(Ink.section)
+                        ForEach(subscribed) { m in result(m) }
+                        Button("下一页") {
+                            Task {
+                                let search = term
+                                let more = await app.catalogPage(page+1,query:search)
+                                guard term == search, !more.isEmpty else { return }
+                                page += 1; subscribed = more
+                            }
+                        }
+                    }
+                    if !online.isEmpty { Text("影片资料").font(Ink.section); ForEach(online) { m in result(m) } }
+                    if found.isEmpty && channels.isEmpty && subscribed.isEmpty && serverHits.isEmpty && !loading { Text("暂无匹配影片").foregroundStyle(Ink.secondary) }
+                }.padding(.bottom,144)
                 }.scrollDismissesKeyboard(.interactively)
             }
         }.padding(.horizontal,18).padding(.top,16)
             .task(id:term) {
-                remote = []; loading = false; choice = 0; genre = nil
+                serverHits = []; serverPage = 1; subscribed = []; page = 1; remote = []; loading = false; choice = 0; genre = nil
                 let q = term
                 guard !q.isEmpty else { return }
-                guard !app.hasRealUserSource else { return }
+
                 loading = true
                 try? await Task.sleep(for:.milliseconds(260))
                 if Task.isCancelled { return }
+                let servers = await app.serverPage(1,query:q)
+                guard !Task.isCancelled, q == term else { return }
+                serverHits = servers
                 let matches = (try? await app.scraper.search(q)) ?? []
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, q == term else { return }
                 remote = matches
+                let results = await app.catalogPage(1,query:q)
+                guard !Task.isCancelled, q == term else { return }
+                subscribed = results
                 loading = false
             }
     }
@@ -342,7 +447,7 @@ struct Finder: View {
     }
     private func source(_ m: Movie) -> String {
         if app.isSubscription(m) { return app.library[m.id]?.subscription?.live == true ? "直播":"TVBox" }
-        if let row = app.library[m.id] { return app.connections.first { $0.id == row.source }?.label ?? "本地" }
+        if let row = app.libraryEntry(for:m.id) { return app.connections.first { $0.id == row.source }?.label ?? "本地" }
         return m.displaySource ?? "TMDB 资料"
     }
 }

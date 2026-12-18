@@ -76,6 +76,7 @@ struct BindCard: View {
     @State private var path: [DriveNode] = []
     @State private var items: [DriveNode] = []
     @State private var loaded = false
+    @State private var filter = ""
     @State private var showMore = false
     @State private var appeared = false
 
@@ -88,7 +89,7 @@ struct BindCard: View {
             Rectangle().fill(.ultraThinMaterial).opacity(0.86).ignoresSafeArea()
                 .onTapGesture { close() }
             if let drive {
-                if app.drives.contains(drive) && drive != .openlist {
+                if app.drives.contains(drive) {
                     foldersPane(drive)
                 } else if drive == .openlist {
                     openListBox(drive)
@@ -120,7 +121,7 @@ struct BindCard: View {
             HStack(spacing:10) {
                 VStack(alignment:.leading,spacing:3) {
                     Text("个人网盘").font(.system(size:25,weight:.bold))
-                    Text("9 大中文网盘 · 免 Key 扫码 · 凭证只存本机钥匙串").font(.caption).foregroundStyle(Ink.secondary)
+                    Text("仅限本人授权 · 凭证只存本机钥匙串").font(.caption).foregroundStyle(Ink.secondary)
                 }
                 Spacer(minLength:0)
                 Button { close() } label: { Image(systemName:"xmark").iconButton(36) }
@@ -168,11 +169,12 @@ struct BindCard: View {
         let color = Color(rgb:drive.design.0)
         return VStack(spacing:10) {
             HStack(spacing:8) {
+                Button { flip(nil) } label: { Image(systemName:"chevron.left").iconButton(30) }.accessibilityLabel("返回列表").accessibilityIdentifier("driveBack")
                 Image(systemName:drive.design.1).font(.system(size:16,weight:.semibold))
                     .frame(width:32,height:32).background(color.gradient,in:Circle())
                 VStack(alignment:.leading,spacing:1) {
                     Text(drive.name).font(.system(size:17,weight:.bold))
-                    Text("安全扫码登录").font(.caption2).foregroundStyle(Ink.secondary)
+                    Text(drive.accessMode == .qr ? "安全扫码登录":"开放平台授权").font(.caption2).foregroundStyle(Ink.secondary)
                 }
                 Spacer(minLength:0)
                 Button { close() } label: {
@@ -181,6 +183,12 @@ struct BindCard: View {
                         .overlay(Circle().strokeBorder(Ink.rim,lineWidth:0.6))
                 }.accessibilityLabel("关闭扫码").accessibilityIdentifier("qrClose")
             }
+            if drive.accessMode != .qr && challenge == nil {
+                Text("使用本人获批的开放平台应用").font(.caption)
+                TextField("应用 ID",text:$clientID).autocorrectionDisabled().textInputAutocapitalization(.never).padding(10).pane(12).accessibilityIdentifier("platformID")
+                if drive != .pan115 { SecureField("应用密钥",text:$secret).padding(10).pane(12) }
+                if !message.isEmpty { Text(message).font(.caption).foregroundStyle(Ink.gold) }
+            } else {
             ZStack {
                 RoundedRectangle(cornerRadius:20,style:.continuous)
                     .fill(.white)
@@ -199,13 +207,15 @@ struct BindCard: View {
                     }
                 }
             }.frame(width:214,height:214)
+            }
+            Button(drive.accessMode == .client ? "验证并绑定" : challenge == nil && drive.accessMode != .qr ? "获取授权码" : "刷新二维码") { login(drive) }.accessibilityIdentifier("qrRefresh").foregroundStyle(Ink.cyan)
             if let short = shortCode(challenge) {
                 Text("设备码 \(short)").font(.caption2.monospaced()).foregroundStyle(Ink.secondary)
                     .padding(.horizontal,9).frame(height:22).background(.white.opacity(0.08),in:Capsule())
                     .privacySensitive()
             }
-            Text("请用 \(drive.name) App 扫一扫").font(.system(size:14,weight:.semibold))
-                .foregroundStyle(Ink.primary).lineLimit(1).minimumScaleFactor(0.8)
+            if qrImage != nil { Text("请用 \(drive.name) App 扫一扫").font(.system(size:14,weight:.semibold))
+                .foregroundStyle(Ink.primary).lineLimit(1).minimumScaleFactor(0.8) }
             if let target = appLink, drive.acceptsAuthorization(target) {
                 Button {
                     if !authorization.show(target,drive:drive) { message = "无法打开官方授权页，请重试" }
@@ -218,7 +228,7 @@ struct BindCard: View {
             }
         }
         .padding(.horizontal,16).padding(.vertical,14)
-        .frame(width:304,height:376)
+        .frame(width:316,height:442)
         .background {
             ZStack {
                 RoundedRectangle(cornerRadius:32,style:.continuous).fill(.ultraThinMaterial)
@@ -244,23 +254,11 @@ struct BindCard: View {
 
     @MainActor private func buildQR(_ drive: Drive) async {
         qrImage = nil
-        // Baidu's Passport endpoint returns a ready-made QR image. Other
-        // providers return a short-lived scan URL that we render locally.
-        if let target = appLink, target.host?.lowercased() == "passport.baidu.com",
-           target.path == "/v2/api/qrcode" {
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.timeoutIntervalForRequest = 8
-            var request = URLRequest(url:target,timeoutInterval:8)
-            request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",forHTTPHeaderField:"User-Agent")
-            request.setValue("https://pan.baidu.com/",forHTTPHeaderField:"Referer")
-            if let (data, response) = try? await URLSession(configuration:configuration).data(for:request),
-               (response as? HTTPURLResponse)?.statusCode == 200, let image = UIImage(data:data) {
-                qrImage = image
-                return
-            }
-        }
         let source = appLink?.absoluteString ?? challenge ?? ""
-        if !source.isEmpty { qrImage = Self.renderQR(source) }
+        if !source.isEmpty {
+            if let target = appLink, !drive.acceptsAuthorization(target) { message = "非受信任的授权地址"; return }
+            qrImage = Self.renderQR(source)
+        }
     }
 
     static func renderQR(_ text: String) -> UIImage? {
@@ -286,6 +284,7 @@ struct BindCard: View {
     private func openListBox(_ drive: Drive) -> some View {
         VStack(spacing:10) {
             HStack(spacing:8) {
+                Button { flip(nil) } label: { Image(systemName:"chevron.left").iconButton(30) }.accessibilityLabel("返回列表").accessibilityIdentifier("driveBack")
                 Image(systemName:drive.design.1).font(.system(size:16,weight:.semibold))
                     .frame(width:32,height:32).background(Color(rgb:drive.design.0).gradient,in:Circle())
                 VStack(alignment:.leading,spacing:1) {
@@ -306,7 +305,7 @@ struct BindCard: View {
             }.disabled(pending || address.isEmpty).accessibilityIdentifier("startDriveLogin")
             Spacer(minLength:0)
         }
-        .padding(16).frame(width:304,height:376)
+        .padding(16).frame(width:316,height:442)
         .background(.ultraThinMaterial).continuous(32).iridescent(32)
         .overlay(RoundedRectangle(cornerRadius:32,style:.continuous).strokeBorder(Ink.rim,lineWidth:0.9))
         .shadow(color:Color(rgb:drive.design.0).opacity(0.28),radius:18,y:10)
@@ -318,6 +317,7 @@ struct BindCard: View {
     private func foldersPane(_ drive: Drive) -> some View {
         VStack(spacing:12) {
             HStack(spacing:8) {
+                Button { flip(nil) } label: { Image(systemName:"chevron.left").iconButton(30) }.accessibilityLabel("返回列表").accessibilityIdentifier("driveBack")
                 Image(systemName:drive.design.1).font(.system(size:16,weight:.semibold))
                     .frame(width:32,height:32).background(Color(rgb:drive.design.0).gradient,in:Circle())
                 Text(drive.name).font(.system(size:17,weight:.bold))
@@ -325,6 +325,11 @@ struct BindCard: View {
                 Button { close() } label: { Image(systemName:"xmark").iconButton(32) }
                     .accessibilityIdentifier("qrClose").accessibilityLabel("关闭")
             }
+            HStack {
+                TextField("搜索当前目录",text:$filter).padding(10).pane(12)
+                Button("刷新") { browse(drive,path) }
+                Button(drive == .openlist ? "解绑 / 重设地址" : "解绑",role:.destructive) { disconnect(drive) }
+            }.font(.caption)
             ScrollView {
                 VStack(alignment:.leading,spacing:12) {
                     folders(drive)
@@ -332,7 +337,7 @@ struct BindCard: View {
                     if pending { ProgressView() }
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }.scrollDismissesKeyboard(.interactively)
-        }.padding(18).frame(width:304,height:376)
+        }.padding(18).frame(maxWidth:.infinity,maxHeight:.infinity)
             .background(.ultraThinMaterial).continuous(32).iridescent(32)
             .overlay(RoundedRectangle(cornerRadius:32,style:.continuous).strokeBorder(Ink.rim,lineWidth:0.9))
             .shadow(color:Color(rgb:drive.design.0).opacity(0.28),radius:18,y:10)
@@ -353,23 +358,31 @@ struct BindCard: View {
             Button { add(drive) } label: { Text("将当前目录影片加入片库").cta() }
                 .disabled(pending || !items.contains { !$0.folder })
             LazyVStack(alignment:.leading,spacing:8) {
-                ForEach(items) { node in
-                    Button { browse(drive,path+[node]) } label: {
+                ForEach(items.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }) { node in
+                    Button {
+                        if node.folder { browse(drive,path+[node]) }
+                        else if let account = AccountStore.device.account(drive) {
+                            close()
+                            app.openDriveFile(drive,account.generation,node)
+                        }
+                    } label: {
                         Label(node.name,systemImage:node.folder ? "folder.fill":"film")
                             .lineLimit(2).frame(maxWidth:.infinity,alignment:.leading).padding(9).pane(12)
-                    }.disabled(!node.folder || pending)
+                    }.disabled(pending)
                 }
             }
         } else if !pending {
             Button { browse(drive,[]) } label: { Text("浏览个人目录").cta() }
         }
-        Button("解绑并移除本机目录",role:.destructive) {
-            stop()
-            operation = Task {
-                do { try await app.unbind(drive); close() }
-                catch { message = "解绑未完成，请检查钥匙串权限" }
-            }
-        }.font(.caption.bold()).padding(.vertical,8)
+    }
+    private func disconnect(_ drive: Drive) {
+        stop()
+        operation = Task {
+            do {
+                try await app.unbind(drive)
+                flip(drive == .openlist ? drive:nil)
+            } catch { message = "解绑未完成，请检查钥匙串权限" }
+        }
     }
 
     private func stop() {
@@ -390,7 +403,9 @@ struct BindCard: View {
         clientID = ""; address = ""; secret = ""
         withAnimation(.spring(response:0.34,dampingFraction:0.78)) { drive = next }
         appeared = false
-        if let next, next.accessMode == .qr, !app.drives.contains(next) { login(next) }
+        filter = ""
+        if let next, app.drives.contains(next) { browse(next,[]) }
+        else if let next, next.accessMode == .qr { login(next) }
     }
     private func close() {
         stop()
@@ -405,7 +420,8 @@ struct BindCard: View {
             // Deterministic layout-only QR for simulator screenshots. No
             // network call or credential is created by this preview.
             pending = false
-            challenge = "https://115.com/scan/dg-prism-preview-\(drive.rawValue)"
+            challenge = "Offline layout demonstration only"
+            qrImage = Self.renderQR("Offline layout demonstration only")
             appLink = nil
             message = ""
             return
@@ -429,7 +445,7 @@ struct BindCard: View {
             for await state in attempt.login() {
                 guard !Task.isCancelled else { return }
                 switch state {
-                case .unavailable(let reason): message = reason; return
+                case .unavailable: challenge = nil; appLink = nil; qrImage = nil; message = "无法验证授权，请重新获取或检查开放平台配置"; return
                 case .code(let text,let url):
                     challenge = text
                     appLink = url
@@ -444,7 +460,7 @@ struct BindCard: View {
                             close()
                             withAnimation(Motion.stage) { app.playing = next }
                         } else {
-                            message = "已绑定成功，可选择目录导入个人影片"
+                            browse(drive,[])
                         }
                     } catch { message = "授权未保存，请重试" }
                     return
@@ -462,7 +478,7 @@ struct BindCard: View {
                 let client = try AccountStore.device.session(drive)
                 let rows = try await client.directory(next.last?.id)
                 try Task.checkCancellation()
-                path = next; items = rows; loaded = true
+                path = next; items = rows; loaded = true; filter = ""
             } catch {
                 if !Task.isCancelled {
                     app.drives = Drives.bound

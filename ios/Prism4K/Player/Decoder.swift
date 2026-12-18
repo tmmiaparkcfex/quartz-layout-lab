@@ -72,14 +72,10 @@ actor Decoder {
         try h.option("load-scripts","no")
         try? h.option("ytdl","no")
         try h.option("tls-verify","yes")
-        if source.subscription {
-            try h.option("access-references","no")
-            try h.option("demuxer-lavf-o","protocol_whitelist=[prism]")
-        } else if source.address.hasPrefix("https://") {
-            // Direct HLS only. Never open embedded local files, scripts, or playlist handlers.
-            try h.option("demuxer-lavf-o","protocol_whitelist=[https,tls,tcp,crypto]")
-            try h.option("access-references","no")
-        }
+        // A media file may itself contain a playlist. Never allow nested
+        // demuxers to access files or network protocols outside its input.
+        try h.option("access-references","no")
+        try h.option("demuxer-lavf-o","protocol_whitelist=[prism]")
         try h.option("sub-auto","no")
         try h.option("audio-file-auto","no")
         try h.option("osd-level","0")
@@ -97,7 +93,7 @@ actor Decoder {
             ] { try h.option(key,value) }
             try? h.option("ad-lavc-ac3drc",night ? "1":"0")
             try? h.option("target-colorspace-hint","yes")
-            try? h.option("sub-ass-override","force")
+            try? h.option("sub-ass-override","no")
         } else {
             for (key,value) in [("vo","null"),("audio","no"),("sub","no"),("pause","yes"),("hr-seek","no"),
                                 ("cache","no"),("demuxer-max-bytes","4MiB"),("vf","scale=336:-2")] {
@@ -189,7 +185,7 @@ actor Decoder {
     // Read back just the current video (no controls or subtitles) at low frequency.
     // Sample the perimeter while the mpv node owns the pixels.
     func ambient() -> Int? {
-        guard let h = core, state.loaded else { return nil }
+        guard let h = core, state.loaded, (h.number("width") ?? 4096) <= 1920, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return nil }
         var node = mpv_node()
         guard h.command(["screenshot-raw","video","rgba"],result:&node) else { return nil }
         defer { mpv_free_node_contents(&node) }

@@ -9,6 +9,7 @@ import UIKit
             Theatre().environmentObject(store).preferredColorScheme(.dark)
                 .tint(.white).buttonStyle(.plain).foregroundStyle(Ink.primary)
                 .task { await store.start() }
+                .onOpenURL { store.openDocument($0) }
         }
     }
 }
@@ -90,10 +91,15 @@ struct FocusCard {
         #endif
         return false
     }
-    var wall: [Movie] {
-        library.values.filter { $0.subscription?.live != true }.map(\.movie)
-            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    private func grouped(_ entries: [LibraryEntry]) -> [Movie] {
+        let groups = Dictionary(grouping:entries.map(\.movie)) { $0.seriesKey ?? $0.id }
+        return groups.values.compactMap { rows -> Movie? in
+            guard var first = rows.min(by:{ ($0.fileSeason ?? 0,$0.fileEpisode ?? 0,$0.id) < ($1.fileSeason ?? 0,$1.fileEpisode ?? 0,$1.id) }) else { return nil }
+            if first.seriesKey != nil && first.fileEpisode != nil { first.seasons = EpisodeIndex.seasons(rows) }
+            return first
+        }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
+    var wall: [Movie] { grouped(library.values.filter { $0.subscription?.live != true }) }
     var realUserEntries: [LibraryEntry] {
         library.values.filter { $0.subscription?.live != true && !isSimulatorFixture($0) }
     }
@@ -101,7 +107,7 @@ struct FocusCard {
         !realUserEntries.isEmpty || library.values.contains { $0.subscription?.live == true && !isSimulatorFixture($0) }
     }
     var realUserMovies: [Movie] {
-        realUserEntries.map(\.movie).sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        grouped(realUserEntries)
     }
     var fixtureMovies: [Movie] {
         library.values.filter { $0.subscription?.live != true && isSimulatorFixture($0) }.map(\.movie)
@@ -137,7 +143,7 @@ struct FocusCard {
             let canonical = LiveChannelGuide.canonicalName(sub.name)
             let key = canonical.normalizedTitle.isEmpty ? sub.name.normalizedTitle : canonical.normalizedTitle
             return key == channel.id
-        }
+        }.sorted { $0.movie.id < $1.movie.id }
         guard let first = matching.first else { notice("直播频道不可用"); return }
         var movie = Movie(tmdb_id:0,media_type:"tv",title:channel.name)
         movie.localID = "live-"+channel.id
@@ -148,7 +154,7 @@ struct FocusCard {
         let backups = matching.dropFirst().map(\.input)
         var entry = first
         entry.movie = movie
-        entry.subscription = channel.primary ?? first.subscription
+        entry.subscription = first.subscription
         entry.backups = Array(backups)
         livePlaybackEntries[movie.id] = entry
         Motion.cinemaStage.fire()
@@ -168,7 +174,7 @@ struct FocusCard {
     private var refreshID = UUID()
     private var revisions = [String:UUID]()
     var scraper: BuiltInTMDBScraper {
-        let built = Bundle.main.object(forInfoDictionaryKey:"PrismMovieKey") as? String ?? ""
+        let built = Vault.read(String.self,"metadata.access") ?? ""
         return BuiltInTMDBScraper(key:built)
     }
     var danmaku: BuiltInDanmakuEngine {
@@ -177,9 +183,10 @@ struct FocusCard {
     var subtitles: BuiltInSubtitleEngine {
         BuiltInSubtitleEngine(language:.current,openKey:Vault.read(String.self,"opensubs") ?? "")
     }
-    func isSubscription(_ m: Movie) -> Bool { library[m.id]?.subscription != nil }
+    func isSubscription(_ m: Movie) -> Bool { libraryEntry(for:m.id)?.subscription != nil }
     func mayEnrich(_ m: Movie) -> Bool {
-        guard let row = library[m.id] else { return m.localID == nil }
+        guard let row = libraryEntry(for:m.id) else { return m.localID == nil }
+        if case .server = row.input { return false }
         return row.subscription?.live != true && (connections.first { $0.id == row.source }?.enrich ?? true)
     }
     func preheat(_ m: Movie) {
@@ -204,8 +211,14 @@ struct FocusCard {
     func switchPart(_ part: Selection) {
         guard part.movie.localID != nil else { play(part.movie,selection:part); return }
         guard let row = library[part.movie.id] else { notice("片库中未找到该集"); return }
+        if case .server = row.input {
+            guard part.episode?.serverID != nil else { notice("请先选择剧集"); return }
+            playing = part
+            return
+        }
         func matches(_ candidate: LibraryEntry) -> Bool {
-            candidate.source == row.source && candidate.movie.tmdb_id == part.movie.tmdb_id &&
+            candidate.source == row.source && candidate.movie.seriesKey == part.movie.seriesKey &&
+                candidate.movie.tmdb_id == part.movie.tmdb_id &&
             candidate.movie.fileSeason == part.season && candidate.movie.fileEpisode == part.episode?.number
         }
         // Multiple encodes can match the same episode. Keep the selected
@@ -213,7 +226,9 @@ struct FocusCard {
         guard let entry = matches(row) ? row : library.values.first(where:matches) else {
             notice("片库中未找到该集"); return
         }
-        playing = Selection(movie:entry.movie,season:part.season,episode:part.episode)
+        var movie = entry.movie
+        movie.seasons = part.movie.seasons
+        playing = Selection(movie:movie,season:part.season,episode:part.episode)
     }
     private let homeCache: EngineCache
     init(homeCache: EngineCache = EngineCache()) {
@@ -225,6 +240,11 @@ struct FocusCard {
         self.homeCache = homeCache
         #endif
         favoriteCards = self.homeCache.load("MetadataCache/favorites.json") ?? []
+        let cards = Vault.read([String:Movie].self,"favorite.cards") ?? [:]
+        for (key,var card) in cards where favorites.contains(key) {
+            card.localID = key
+            favoriteCards.append(card)
+        }
         watched.formUnion(history.keys.compactMap { $0.split(separator:":").first.map(String.init) })
         boot()
     }
@@ -249,6 +269,11 @@ struct FocusCard {
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-PrismUITest") || ProcessInfo.processInfo.arguments.contains("-PrismColdOffline") { return }
         #endif
+        for c in connections where c.kind == .tvbox {
+            if let videos = SubscriptionSnapshot.read(c.id), !videos.isEmpty {
+                install(c,c.subscriptionEntries(videos),restoring:true)
+            }
+        }
         async let usage: Void = stats()
         async let refreshed: Void = refreshLibraries()
         await refresh()
@@ -292,11 +317,14 @@ struct FocusCard {
                 if c.kind == .tvbox {
                     let result = try await c.subscriptionResult()
                     rows = result.1
+                    if !rows.isEmpty {
                     updated.requiredDrives = DriveShelf.catalog.filter(result.0.required.contains)
+                    updated.catalogs = result.0.catalogs
+                }
                 } else { rows = try await c.fetch() }
                 guard generation == libraryRefresh, !Task.isCancelled else { return }
                 if let index = connections.firstIndex(where:{ $0.id == c.id }) {
-                    if updated.requiredDrives != c.requiredDrives {
+                    if updated.requiredDrives != c.requiredDrives || updated.catalogs != c.catalogs {
                         var next = connections
                         next[index] = updated
                         try Vault.store(next,"sources")
@@ -316,14 +344,23 @@ struct FocusCard {
             }
         }
     }
-    func add(_ draft: Connection) async throws {
+    func add(_ draft: Connection, refresh: Bool = false) async throws {
         var c = draft
+        let previousRevision = revisions[c.id]
         let entries: [LibraryEntry]
         var summary: String?
         var compactSummary: String?
         var summaryDetail: String?
         if c.kind == .tvbox {
+            let identity = BuiltInTVBoxImporter.identity(c.address)
+            let existing = connections.first { $0.kind == .tvbox && BuiltInTVBoxImporter.identity($0.address) == identity }
+            if let existing { c.id = existing.id; c.nickname = existing.nickname }
+            if c.nickname == nil { c.nickname = SubscriptionHTTP.resolve(c.address,from:nil)?.host ?? "自定义订阅" }
+            let previous = revisions[c.id]
             let (report,rows) = try await c.subscriptionResult()
+            guard previous == revisions[c.id], existing == nil || connections.contains(where:{ $0.id == c.id }),
+                  !connections.contains(where:{ $0.kind == .tvbox && $0.id != c.id && BuiltInTVBoxImporter.identity($0.address) == identity }) else { throw CancellationError() }
+            c.catalogs = report.catalogs
             guard !rows.isEmpty else { throw ImportFailure(detail:report.message) }
             entries = rows
             summary = report.message
@@ -337,15 +374,22 @@ struct FocusCard {
             guard let generation = c.accountGeneration,
                   AccountStore.device.account(drive)?.generation == generation else { throw PrismError.reauthorize }
         }
-        try Vault.store(connections + [c],"sources")
-        connections.append(c)
+        if refresh {
+            guard previousRevision == revisions[c.id], let current = connections.first(where:{ $0.id == c.id }) else { throw CancellationError() }
+            c.nickname = current.nickname
+        }
+        let next = connections.filter { $0.id != c.id } + [c]
+        try Vault.store(next,"sources")
+        libraryRefresh = UUID()
+        connections = next
         install(c,entries)
         importNotice = compactSummary ?? summary
         importNoticeDetail = summaryDetail ?? summary
-        withAnimation(Motion.stage) { adding = false; tab = 1 }
+        if !refresh { withAnimation(Motion.stage) { adding = false; tab = 1 } }
     }
     func unbind(_ drive: Drive) async throws {
         if drive == .pan115 { await Pan115Provider.logout() }
+        if let account = AccountStore.device.account(drive) { remove(account.generation.uuidString) }
         try AccountStore.device.unbind(drive)
         drives = Drives.bound
         for c in connections where c.personal == drive || (drive == .pan115 && c.pan) { remove(c.id) }
@@ -353,6 +397,8 @@ struct FocusCard {
     func remove(_ id: String) {
         let rest = connections.filter { $0.id != id }
         do { try Vault.store(rest,"sources") } catch { return }
+        libraryRefresh = UUID()
+        SubscriptionSnapshot.remove(id)
         revisions.removeValue(forKey:id)
         ingest.removeValue(forKey:id)?.cancel()
         connections = rest
@@ -362,7 +408,7 @@ struct FocusCard {
         library = library.filter { $0.value.source != id }
         livePlaybackEntries = livePlaybackEntries.filter { $0.value.source != id }
     }
-    private func install(_ c: Connection, _ entries: [LibraryEntry]) {
+    private func install(_ c: Connection, _ entries: [LibraryEntry], restoring: Bool = false) {
         let token = UUID()
         revisions[c.id] = token
         ingest.removeValue(forKey:c.id)?.cancel()
@@ -371,10 +417,16 @@ struct FocusCard {
         var next = library.filter { $0.value.source != c.id }
         for row in rows { next[row.movie.id] = row }
         library = next
+        livePlaybackEntries = livePlaybackEntries.filter { $0.value.source != c.id }
+        if restoring { return }
+        if c.kind == .tvbox, !rows.isEmpty {
+            do { try SubscriptionSnapshot.write(rows.compactMap(\.subscription),c.id) }
+            catch { notice("片库已加载，离线缓存保存失败") }
+        }
         online.insert(c.id)
-        guard c.enrich != false else { return }
+        guard c.enrich != false, !c.isMediaServer else { return }
         let source = scraper, owner = c.id, pipeline = self.pipeline
-        let movies = rows.filter { $0.subscription?.live != true }.map(\.movie)
+        let movies = rows.filter { $0.subscription?.live != true && $0.movie.seriesKey == nil }.map(\.movie)
         ingest[owner] = Task(priority:.utility) { [weak self] in
             await pipeline.run(movies,scraper:source,publish:{ [weak self] movie in
                 guard let self, !Task.isCancelled, self.revisions[owner] == token,
@@ -397,13 +449,120 @@ struct FocusCard {
         Motion.magneticTick.fire()
         if !favorites.insert(m.id).inserted { favorites.remove(m.id) }
         favoriteCards.removeAll { $0.id == m.id }
-        if favorites.contains(m.id), m.localID == nil {
+        if favorites.contains(m.id) {
             var card = m.forDisk
             card.seasons = nil; card.cast = nil; card.recommendations = nil; card.similar = nil
+            card.localID = m.localID
+            if m.localID != nil { card.poster_url = nil; card.backdrop_url = nil; card.logo_url = nil }
             favoriteCards.append(card)
         }
-        homeCache.save(favoriteCards,"MetadataCache/favorites.json")
+        let local = favoriteCards.filter { $0.localID != nil }.reduce(into:[String:Movie]()) { $0[$1.id] = $1 }
+        try? Vault.store(local,"favorite.cards")
+        homeCache.save(favoriteCards.filter { $0.localID == nil },"MetadataCache/favorites.json")
         UserDefaults.standard.set(Array(favorites),forKey:"favorites")
+    }
+    func openDriveFile(_ drive: Drive,_ generation: UUID,_ node: DriveNode) {
+        guard !node.folder, VideoChoice.supports(node.name), AccountStore.device.account(drive)?.generation == generation else { notice("文件不可播放或授权已失效"); return }
+        var c = Connection(kind:.local)
+        c.id = generation.uuidString
+        let row = c.entry(node.id,node.name,.personal(drive,generation,node.id))
+        library[row.movie.id] = row
+        binding = false
+        play(row.movie)
+    }
+    func openDocument(_ url: URL) {
+        guard url.isFileURL, VideoChoice.supports(url.lastPathComponent) else { notice("请选择本地视频"); return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            var c = Connection(kind:.local)
+            c.id = url.path.fingerprint
+            let data = try url.bookmarkData(options:.minimalBookmark,includingResourceValuesForKeys:nil,relativeTo:nil)
+            let row = c.entry(url.lastPathComponent,url.deletingPathExtension().lastPathComponent,.local(data,url.lastPathComponent))
+            library[row.movie.id] = row
+            splashDone = true
+            play(row.movie)
+        } catch { notice("无法打开所选文件") }
+    }
+    func rename(_ id: String,_ name: String) {
+        guard let i = connections.firstIndex(where:{ $0.id == id }) else { return }
+        var next = connections
+        let value = String(name.trimmingCharacters(in:.whitespacesAndNewlines).prefix(40))
+        next[i].nickname = value.isEmpty ? nil:value
+        do { try Vault.store(next,"sources"); libraryRefresh = UUID(); connections = next }
+        catch { notice("保存失败") }
+    }
+    func serverSeries(_ id: String) -> Bool {
+        guard let entry = libraryEntry(for:id), entry.movie.media_type == "tv", case .server = entry.input else { return false }
+        return true
+    }
+    func loadSeason(_ id: String, number: Int?) async throws -> Movie {
+        guard var row = libraryEntry(for:id), case .server(let series) = row.input,
+              let source = connections.first(where:{ $0.id == row.source }) else { throw PrismError.empty }
+        let client = try source.server(), generation = revisions[row.source]
+        var seasons = row.movie.seasons ?? []
+        if seasons.isEmpty { seasons = try await client.seasons(series) }
+        let latest = history.filter { $0.key.hasPrefix(id+":") }.values.max { $0.date < $1.date }?.season
+        guard let index = seasons.firstIndex(where:{ $0.number == (number ?? latest) }) ??
+              seasons.firstIndex(where:{ $0.number > 0 }) ?? seasons.indices.first else { throw PrismError.empty }
+        if seasons[index].episodes.isEmpty {
+            let episodes = try await client.episodes(series,season:seasons[index])
+            seasons[index].episodes = episodes
+        }
+        try Task.checkCancellation()
+        guard revisions[row.source] == generation, connections.contains(where:{ $0.id == row.source }) else { throw CancellationError() }
+        row.movie.seasons = seasons
+        library[id] = row
+        return row.movie
+    }
+    func serverPage(_ page: Int, query: String = "", source: String? = nil, view: MediaCatalog.ViewRef? = nil) async -> [Movie] {
+        var results = [Movie]()
+        for c in connections where c.isMediaServer && (source == nil || c.id == source) {
+            let generation = revisions[c.id]
+            guard let rows = try? await c.serverPage(page,view:view,search:query),
+                  generation == revisions[c.id], connections.contains(where:{ $0.id == c.id }),
+                  !Task.isCancelled else { continue }
+            for row in rows {
+                if query.isEmpty {
+                    if library[row.movie.id] == nil { library[row.movie.id] = row }
+                } else if library[row.movie.id] == nil { livePlaybackEntries[row.movie.id] = row }
+                results.append(row.movie)
+            }
+        }
+        return results
+    }
+    func catalogPage(_ page: Int, query: String, source: String? = nil) async -> [Movie] {
+        var results = [Movie](), seen = Set<String>()
+        for c in connections where c.kind == .tvbox && (source == nil || c.id == source) {
+            let importer = BuiltInTVBoxImporter(require4K:c.require4K == true)
+            let generation = revisions[c.id]
+            for endpoint in (c.catalogs ?? []).prefix(6) {
+                if Task.isCancelled { return [] }
+                guard let videos = try? await importer.catalog(endpoint,page:page,query:query),
+                      generation == revisions[c.id], !Task.isCancelled else { continue }
+                for row in c.subscriptionEntries(videos) where seen.insert(row.movie.id).inserted {
+                    if query.isEmpty { library[row.movie.id] = row } else { livePlaybackEntries[row.movie.id] = row }
+                    results.append(row.movie)
+                }
+            }
+        }
+        return results
+    }
+    var continuing: [Movie] {
+        var seen = Set<String>()
+        return history.sorted { $0.value.date > $1.value.date }.compactMap { key,_ in
+            let id = String(key.prefix(while:{ $0 != ":" }))
+            guard var movie = library[id]?.movie ?? catalogue.first(where:{ $0.id == id }),
+                  seen.insert(movie.seriesKey ?? id).inserted else { return nil }
+            if let series = movie.seriesKey { movie.seasons = wall.first(where:{ $0.seriesKey == series })?.seasons }
+            return movie
+        }
+    }
+    func forgetHistory(_ movie: Movie) {
+        var ids: Set<String> = [movie.id]
+        if let series = movie.seriesKey { ids.formUnion(library.values.filter { $0.movie.seriesKey == series }.map(\.movie.id)) }
+        history = history.filter { !ids.contains(String($0.key.prefix(while:{ $0 != ":" }))) }
+        ViewerSettings.write(history,"history")
     }
     func resume(_ m: Movie) -> Selection? {
         let prefix = m.id + ":"
@@ -445,6 +604,13 @@ struct FocusCard {
             if let local = localMatch(m,selection:selection) {
                 play(local,selection:selection.map { Selection(movie:local,season:$0.season,episode:$0.episode) })
             } else { withAnimation(Motion.stage) { sourceGuide = true } }
+            return
+        }
+        if library[m.id] == nil, let result = livePlaybackEntries[m.id] { library[m.id] = result }
+        guard library[m.id] != nil else { sourceGuide = true; return }
+        if serverSeries(m.id) && selection == nil && (m.seasons ?? []).allSatisfy({ $0.episodes.isEmpty }) {
+            if detail?.movie.id != m.id { show(m,"season-"+m.id) }
+            else { notice("请稍候，正在读取剧集") }
             return
         }
         let item = selection ?? resume(m) ?? Selection(movie:m).initialPart
