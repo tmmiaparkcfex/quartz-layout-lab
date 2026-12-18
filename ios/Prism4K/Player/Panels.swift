@@ -222,46 +222,91 @@ private struct CommentPanel: View {
             CrystalToggle("在线彩色弹幕",isOn:$player.commentsConfig.enabled)
                 .onChange(of:player.commentsConfig.enabled) { _,on in
                     UserDefaults.standard.set(on,forKey:"comments.enabled")
-                    if on && player.comments.isEmpty { player.match() }
+                    if !on { player.cancelComments() }
+                    else if player.comments.isEmpty { player.match() }
                 }
             ViewThatFits(in:.horizontal) {
                 HStack(spacing:8) { status.fixedSize(); Spacer(minLength:0); rematch.fixedSize() }
                 VStack(alignment:.leading,spacing:8) { status; rematch }
             }
-            if edit {
-                TextField("片名",text:$title).padding(8).pane(12)
-                let options = player.store.catalogue.filter { !$0.title.isEmpty && $0.title.localizedCaseInsensitiveContains(title) }
-                ForEach(Array(options.prefix(4))) { movie in
-                    Button(movie.title + " " + (movie.year.map(String.init) ?? "")) {
-                        player.match(MediaKey(title:movie.title,year:movie.year,season:Int(season),episode:Int(episode)))
-                        edit = false
-                    }
-                }
-                HStack {
-                    TextField("季",text:$season).keyboardType(.numberPad)
-                    TextField("集",text:$episode).keyboardType(.numberPad)
-                    Button("匹配") {
-                        let name = title.trimmingCharacters(in:.whitespacesAndNewlines)
-                        guard !name.isEmpty, season.isEmpty || Int(season) != nil, episode.isEmpty || Int(episode) != nil else {
-                            player.store.notice("请核对片名和季集号"); return
-                        }
-                        let y = name == player.item.key.title ? player.item.key.year:nil
-                        player.match(MediaKey(title:name,year:y,season:Int(season),episode:Int(episode)))
-                        edit = false
-                    }.padding(10).bubble()
-                }
-            }
+            if player.commentPicks.count >= 2 { platformStrip }
+            if edit { remoteSearch }
             Switcher(choices:["25%","50%","75%","全屏"],index:$player.commentsConfig.area)
             row("透明度",$player.commentsConfig.opacity,0.1...1,0.05)
             row("字号",$player.commentsConfig.size,14...36,1)
             row("速度",$player.commentsConfig.speed,0.5...3,0.1)
-            row("偏移（秒）",$player.commentsConfig.offset,-20...20,0.25)
+            offset
             CrystalToggle("屏蔽顶部",isOn:$player.commentsConfig.blockTop)
             CrystalToggle("屏蔽底部",isOn:$player.commentsConfig.blockBottom).accessibilityIdentifier("blockBottom")
         }.onAppear {
             title = player.item.movie.title
             season = player.item.season.map(String.init) ?? ""
             episode = player.item.episode.map { String($0.number) } ?? ""
+        }
+    }
+    private var platformStrip: some View {
+        ScrollView(.horizontal,showsIndicators:false) {
+            HStack(spacing:8) {
+                ForEach(player.commentPicks,id:\.self) { pick in
+                    let current = player.selectedPick == pick
+                    Button { player.selectComment(pick) } label: {
+                        Text(pick.platform).font(.caption.bold()).lineLimit(1)
+                            .foregroundStyle(current ? Color.black : Ink.primary)
+                            .padding(.horizontal,13).frame(height:34)
+                            .background(current ? Ink.cyan : Color.white.opacity(0.12),in:Capsule())
+                    }.buttonStyle(.plain).accessibilityAddTraits(current ? .isSelected : [])
+                }
+            }
+        }.accessibilityIdentifier("commentPlatforms")
+    }
+    private var remoteSearch: some View {
+        VStack(alignment:.leading,spacing:8) {
+            TextField("片名",text:$title).padding(8).pane(12).submitLabel(.search).onSubmit(search)
+            HStack {
+                TextField("季",text:$season).keyboardType(.numberPad)
+                TextField("集",text:$episode).keyboardType(.numberPad)
+                Button("搜索",action:search).padding(10).bubble()
+            }
+            if !player.searchStatus.isEmpty {
+                Text(player.searchStatus).font(.caption).foregroundStyle(Ink.secondary)
+            }
+            ForEach(Array(player.searchResults.prefix(6)),id:\.self) { pick in
+                Button {
+                    player.selectComment(pick,manual:true)
+                    edit = false
+                } label: {
+                    HStack {
+                        Text(pick.title).lineLimit(2).multilineTextAlignment(.leading)
+                        Spacer()
+                        Text(pick.platform).foregroundStyle(Ink.cyan).fixedSize()
+                    }.font(.caption).padding(9).pane(12)
+                }.buttonStyle(.plain)
+            }
+        }
+        .onChange(of:[title,season,episode]) { _,_ in player.cancelSearch() }
+        .onDisappear { player.cancelSearch() }
+    }
+    private func search() {
+        guard let name = title.nonEmpty, name.count <= 180,
+              season.isEmpty || (0...999).contains(Int(season) ?? -1),
+              episode.isEmpty || (1...99999).contains(Int(episode) ?? -1) else {
+            player.store.notice("请核对片名和季集号")
+            return
+        }
+        player.searchComments(MediaKey(title:name,season:Int(season),episode:Int(episode)))
+    }
+    private var offset: some View {
+        VStack(spacing:5) {
+            HStack(spacing:6) {
+                Text("偏移")
+                Spacer(minLength:0)
+                Button("−0.5s") { player.commentsConfig.offset = max(-20,player.commentsConfig.offset-0.5) }
+                    .padding(6).bubble()
+                Text(String(format:"%+.2f",player.commentsConfig.offset)).font(Ink.mono)
+                Button("+0.5s") { player.commentsConfig.offset = min(20,player.commentsConfig.offset+0.5) }
+                    .padding(6).bubble()
+            }.font(.caption)
+            CrystalSlider(value:$player.commentsConfig.offset,in:-20...20,step:0.25)
         }
     }
     private var status: some View {

@@ -115,7 +115,7 @@ def verify(ipa):
     images = {}
     with zipfile.ZipFile(ipa) as z:
         info = plistlib.loads(z.read(APP + "/Info.plist"))
-        if (info["CFBundleShortVersionString"], info["CFBundleVersion"]) != ("4.6.0", "46"):
+        if (info["CFBundleShortVersionString"], info["CFBundleVersion"]) != ("4.6.1", "47"):
             raise ValueError("unexpected release version")
         if info.get("CFBundleDisplayName") != "Prism":
             raise ValueError("unexpected display name")

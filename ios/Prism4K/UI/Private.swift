@@ -197,7 +197,7 @@ struct MoreSettings: View {
     // 内置全网聚合弹幕源，已移除「自定义弹幕源」设置项（老板拍板极简）。
     private var credits: some View {
         VStack(alignment:.leading,spacing:10) {
-            Text("关于 Prism · 4.6.0").font(Ink.section).foregroundStyle(.white)
+            Text("关于 Prism · 4.6.1").font(Ink.section).foregroundStyle(.white)
             // Original, unaltered blue_short from https://www.themoviedb.org/about/logos-attribution
             Image("TMDBMark").renderingMode(.original).resizable().scaledToFit().frame(width:108)
                 .accessibilityLabel("TMDB")

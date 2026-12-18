@@ -191,7 +191,11 @@ final class V31Tests: XCTestCase {
         }
         let sampled = BuiltInDanmakuEngine.sample(dense)
         XCTAssertLessThanOrEqual(sampled.count,10_000)
-        XCTAssertEqual(Set(sampled.map(\.text)).count,sampled.count)
+        XCTAssertEqual(Set(sampled.map { "\(Int($0.timeSec/10)):\($0.text)" }).count,sampled.count)
+        let firstWindow = sampled.filter { $0.timeSec < 10 }
+        XCTAssertEqual(Set(firstWindow.map(\.text)).count,firstWindow.count)
+        XCTAssertGreaterThan(sampled.count,Set(sampled.map(\.text)).count)
+        XCTAssertTrue(Dictionary(grouping:sampled,by:{ Int($0.timeSec) }).values.allSatisfy { $0.count <= 14 })
         XCTAssertEqual(BuiltInDanmakuEngine.normalize("【qiyi】 第1集 正片 (2024)【电影】from youku").contains("第1集"),false)
         XCTAssertEqual(DanmuPlatform.name("[bilibili1]"),"B站")
         XCTAssertEqual(DanmuPlatform.name("[migu]"),"咪咕")

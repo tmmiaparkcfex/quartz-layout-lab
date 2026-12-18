@@ -64,7 +64,7 @@ struct Comment: Codable, Hashable {
     /// 弹弹play / danmu_api v2：`p = 时间,方向,十进制RGB,平台来源`。
     static func danmuAPI(_ obj: ObjectMap, platform: String = "") -> [Comment] {
         if obj["is_live"] as? Bool == false { return [] }
-        let rows = obj["comments"] as? [ObjectMap] ?? obj.rows("comments") ?? obj.rows("data")
+        let rows = obj["comments"] as? [ObjectMap] ?? obj["data"] as? [ObjectMap] ?? obj.mapAt("data").rows("comments")
         return rows.compactMap { row in
             let p = row.str("p").components(separatedBy:",")
             guard p.count >= 3 else { return nil }

@@ -88,63 +88,108 @@ struct FilmSurface: UIViewRepresentable {
     @Published private(set) var captions: [ServerSubtitle] = []
     private(set) var frameStamp = CACurrentMediaTime()
     private var commentTask: Task<Void,Never>?
-    private var fillTask: Task<Void,Never>?
-    private var timeline = CommentTimeline()
-    private var nextCheck = 0.0
     private var attachTask: Task<Void,Never>?
     private var manualSubtitle = false
     #if DEBUG && targetEnvironment(simulator)
     var simulatorPlayer: AVPlayer?
     #endif
 
-    func match(_ custom: MediaKey? = nil) {
-        guard !live else { return }
-        guard store.mayEnrich(item.movie) || custom != nil else { commentStatus = "未开启自动匹配"; return }
-        let key = custom ?? item.key
-        let engine = store.danmaku
+    typealias Pick = BuiltInDanmakuEngine.Pick
+    @Published private(set) var commentPicks = [Pick]()
+    @Published private(set) var selectedPick: Pick?
+    @Published private(set) var searchResults = [Pick]()
+    @Published private(set) var searchStatus = ""
+    private var commentMedia: MediaKey?
+    private var searchMedia: MediaKey?
+    private var searchTask: Task<Void,Never>?
+    private var searchID = UUID()
+    private var commentID = UUID()
+    private let unavailable = "此版本未配置弹幕服务"
+
+    func cancelSearch() {
+        searchTask?.cancel()
+        searchID = UUID()
+        searchMedia = nil
+        searchResults = []
+        searchStatus = ""
+    }
+
+    func cancelComments() {
+        cancelSearch()
         commentTask?.cancel()
-        fillTask?.cancel()
-        fillTask = nil
-        timeline = CommentTimeline()
+        commentID = UUID()
+    }
+
+    func match() {
+        guard active, !live else { return }
+        let engine = store.danmaku
+        guard engine.available else { commentStatus = unavailable; return }
+        guard store.mayEnrich(item.movie) else { commentStatus = "未开启自动匹配"; return }
+        let key = item.key
+        cancelComments()
+        let id = commentID
         commentStatus = "匹配中…"
         commentTask = Task {
-            let result = await engine.prepare(key,refresh:custom != nil) { [weak self] opening in
-                await self?.showComments(opening)
+            let result = await engine.prepare(key)
+            guard !Task.isCancelled, active, !live, id == commentID, key == item.key else { return }
+            present(result,media:key,picks:result.picks)
+        }
+    }
+
+    func searchComments(_ key: MediaKey) {
+        guard active, !live else { return }
+        cancelSearch()
+        let engine = store.danmaku
+        guard engine.available else { searchStatus = unavailable; return }
+        let id = searchID
+        searchStatus = "搜索中…"
+        searchTask = Task {
+            do {
+                let picks = try await engine.searchCandidates(key.title,season:key.season,episode:key.episode)
+                guard !Task.isCancelled, active, !live, id == searchID else { return }
+                searchMedia = key
+                searchResults = picks
+                searchStatus = picks.isEmpty ? "未找到匹配结果" : ""
+            } catch {
+                guard !Task.isCancelled, active, !live, id == searchID else { return }
+                if case PrismError.busy = error { searchStatus = "请求频繁，请稍后再试" }
+                else { searchStatus = "搜索失败，请稍后再试" }
             }
-            guard !Task.isCancelled, active else { return }
-            timeline = result
-            showComments(result.rows)
-            nextCheck = 0
-            fillGaps(at:frame.position)
         }
     }
-    private func showComments(_ rows: [Comment]) {
-        guard !Task.isCancelled, active else { return }
-        comments = rows
+
+    func selectComment(_ pick: Pick,manual: Bool = false) {
+        guard active, !live, let media = manual ? searchMedia : commentMedia else { return }
+        let picks = manual ? BuiltInDanmakuEngine.siblings(of:pick,in:searchResults) : commentPicks
+        guard picks.contains(pick) else { return }
+        let engine = store.danmaku
+        guard engine.available else { commentStatus = unavailable; return }
+        cancelComments()
+        let id = commentID
+        commentStatus = "正在加载 · "+pick.platform
+        commentTask = Task {
+            let result = await engine.loadCandidate(pick,media:media)
+            guard !Task.isCancelled, active, !live, id == commentID else { return }
+            present(result,media:media,picks:picks)
+        }
+    }
+
+    private func present(_ result: CommentTimeline,media: MediaKey,picks: [Pick]) {
+        if !result.rows.isEmpty || comments.isEmpty {
+            commentPicks = picks
+            commentMedia = media
+            selectedPick = result.selected
+        }
+        guard !result.rows.isEmpty else {
+            commentStatus = result.busy ? "请求频繁，请稍后再试" : "暂无匹配弹幕"
+            if !comments.isEmpty { commentStatus += " · 已保留原弹幕" }
+            return
+        }
+        comments = result.rows
         commentsRevision = UUID()
-        var counts = [String:Int]()
-        for c in rows { counts[c.source,default:0] += 1 }
-        let names = counts.keys.sorted().map { "\($0) \(counts[$0] ?? 0)" }
-        commentStatus = rows.isEmpty ? "暂无匹配弹幕" : names.joined(separator:" · ")
+        commentStatus = result.source
     }
-    private func fillGaps(at t: Double) {
-        guard active, !timeline.feeds.isEmpty, commentsConfig.enabled, !dragging,
-              fillTask == nil, clock >= nextCheck else { return }
-        nextCheck = clock+3
-        let instant = max(0,t-commentsConfig.offset)
-        guard timeline.feeds.contains(where:{ !$0.needed(at:instant).isEmpty }) else { return }
-        let previous = timeline
-        let http = store.danmaku.http
-        fillTask = Task {
-            let updated = await previous.fill(.nearby(instant),http:http)
-            guard !Task.isCancelled, active else { return }
-            fillTask = nil
-            if updated.feeds.map(\.fetched) != previous.feeds.map(\.fetched) {
-                timeline = updated
-                showComments(updated.rows)
-            } else { nextCheck = clock+15 }
-        }
-    }
+
     func mount(_ input: MediaInput,refresh: Bool = false) {
         guard !live, store.mayEnrich(item.movie), item.movie.tmdb_id > 0, input.file?.sequential != true else {
             if refresh { cloudStatus = "此来源未启用在线字幕匹配" }
@@ -272,6 +317,7 @@ struct FilmSurface: UIViewRepresentable {
         let old = session
         let token = UUID()
         generation = token
+        cancelComments()
         if !live && frame.position > 0 { store.save(item,at:frame.position,total:frame.duration) }
         old?.cancel()
         fault = nil; waiting = true
@@ -379,7 +425,13 @@ struct FilmSurface: UIViewRepresentable {
             guard asset.status != .failed else { throw PrismError.empty }
             if nativeLive == nil, let isLive = await service.live {
                 nativeLive = isLive
-                if isLive { commentTask?.cancel(); fillTask?.cancel(); comments = [] }
+                if isLive {
+                    cancelComments()
+                    comments = []
+                    commentPicks = []
+                    selectedPick = nil
+                    commentsRevision = UUID()
+                }
                 else if commentsConfig.enabled { match() }
             }
             if ending.reached {
@@ -509,7 +561,6 @@ struct FilmSurface: UIViewRepresentable {
                     }
                     frameStamp = CACurrentMediaTime()
                     frame = f
-                    if !paused && !f.seeking && clock >= seekGuard { fillGaps(at:f.position) }
                     if !live && !mounted { mounted = true; mount(input) }
                     if clock-sample >= 9 && tuning.ambilight && !f.seeking && !paused {
                         sample = clock
@@ -631,8 +682,7 @@ struct FilmSurface: UIViewRepresentable {
         detector.isRouteDetectionEnabled = false
         routeObservation?.cancel()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        commentTask?.cancel()
-        fillTask?.cancel()
+        cancelComments()
         attachTask?.cancel()
         #if DEBUG && targetEnvironment(simulator)
         simulatorPlayer?.pause()
@@ -665,10 +715,6 @@ struct FilmSurface: UIViewRepresentable {
         let target = min(max(t,0),frame.duration)
         frame.position = target
         seekGeneration += 1
-        fillTask?.cancel()
-        fillTask = nil
-        nextCheck = 0
-        fillGaps(at:target)
         frameStamp = CACurrentMediaTime()
         seekGuard = clock+0.65
         #if DEBUG && targetEnvironment(simulator)

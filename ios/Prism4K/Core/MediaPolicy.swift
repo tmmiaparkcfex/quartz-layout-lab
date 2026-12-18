@@ -51,7 +51,7 @@ struct MediaServer {
         let name = safe(client) ? client : "Prism"
         let id = safe(device) ? device : "local"
         var fields = ["Accept":"application/json",
-                      "X-Emby-Authorization":"MediaBrowser Client=\"\(name)\", Device=\"iPhone\", DeviceId=\"\(id)\", Version=\"4.6.0\""]
+                      "X-Emby-Authorization":"MediaBrowser Client=\"\(name)\", Device=\"iPhone\", DeviceId=\"\(id)\", Version=\"4.6.1\""]
         if !token.isEmpty { fields["X-Emby-Token"] = token }
         return fields
     }

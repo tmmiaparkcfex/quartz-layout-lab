@@ -55,10 +55,14 @@ struct CommentTimeline: Codable {
     var rows = [Comment]()
     var feeds = [SegmentFeed]()
     var source = ""
+    var picks = [BuiltInDanmakuEngine.Pick]()
+    var selected: BuiltInDanmakuEngine.Pick?
+    var inputCount = 0
     var busy = false
     var cachedAt = Date()
     func isFresh(hours: Int) -> Bool {
-        Calendar.current.dateComponents([.hour],from:cachedAt,to:Date()).hour ?? 0 < hours
+        let age = Date().timeIntervalSince(cachedAt)
+        return age >= 0 && age < Double(hours)*3600
     }
     enum Pass { case opening, spread, nearby(Double) }
     struct Batch {
