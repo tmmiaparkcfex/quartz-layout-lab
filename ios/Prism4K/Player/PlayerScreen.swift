@@ -138,7 +138,8 @@ struct PlayerScreen: View {
             .overlay(alignment:.top) {
                 Button {
                     Motion.liquidMorph.fire()
-                    withAnimation(Motion.liquid) { fan = false; panel = nil; dash.toggle() }
+                    withAnimation(Motion.liquid) { fan = false; panel = nil }
+                    dash.toggle()
                     reveal()
                 } label: {
                     VStack(spacing:0) {
@@ -148,7 +149,7 @@ struct PlayerScreen: View {
                             Image(systemName:"waveform").symbolEffect(.variableColor.iterative,options:.repeating,isActive:!player.paused)
                             Text(f.rate.map { String(format:"%.1f Mbps",$0) } ?? "— Mbps").foregroundStyle(Ink.cyan)
                         }.font(Ink.mono).padding(.horizontal,14).frame(height:34)
-                        if dash { Dashboard(player:player).transition(.opacity) }
+                        if dash { Dashboard(player:player) }
                     }.frame(width:dash ? 352:214,height:dash ? 192:34,alignment:.top)
                         .pane(dash ? 28:17,heavy:true).iridescent(dash ? 28:17)
                         .clipped().contentShape(Rectangle())
@@ -156,7 +157,13 @@ struct PlayerScreen: View {
                         // changing Chart marks into its touch/VoiceOver bounds.
                         .accessibilityElement(children:.ignore)
                         .accessibilityLabel(dashboardSummary)
-                }.accessibilityIdentifier("dashboard").accessibilityValue(dash ? "已展开":"已收起")
+                }
+                // Commit both HUD dimensions in one layout pass. Interpolating
+                // the hit region can leave VoiceOver with an intermediate frame
+                // while chart samples and the rest of the controls animate.
+                .fixedSize()
+                .animation(nil,value:dash)
+                .accessibilityIdentifier("dashboard").accessibilityValue(dash ? "已展开":"已收起")
             }
     }
     private var dashboardSummary: String {
