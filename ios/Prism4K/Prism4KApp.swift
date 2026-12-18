@@ -178,7 +178,8 @@ struct FocusCard {
         return BuiltInTMDBScraper(key:built)
     }
     var danmaku: BuiltInDanmakuEngine {
-        BuiltInDanmakuEngine(custom:Vault.read(String.self,"danmu") ?? "")
+        // 内置全网聚合源，不再读取/保存自定义弹幕源。
+        BuiltInDanmakuEngine()
     }
     var subtitles: BuiltInSubtitleEngine {
         BuiltInSubtitleEngine(language:.current,openKey:Vault.read(String.self,"opensubs") ?? "")

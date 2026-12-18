@@ -159,9 +159,10 @@ struct PlayerScreen: View {
                         .accessibilityLabel(dashboardSummary)
                 }
                 // Commit both HUD dimensions in one layout pass. Interpolating
-                // the hit region can leave VoiceOver with an intermediate frame
-                // while chart samples and the rest of the controls animate.
+                // the hit region can leave VoiceOver / XCUITest with an intermediate
+                // frame (e.g. 252.6 instead of 352) while chart samples update.
                 .fixedSize()
+                .transaction { $0.animation = nil }
                 .animation(nil,value:dash)
                 .accessibilityIdentifier("dashboard").accessibilityValue(dash ? "已展开":"已收起")
             }

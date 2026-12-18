@@ -54,6 +54,12 @@ struct SegmentFeed: Codable {
 struct CommentTimeline: Codable {
     var rows = [Comment]()
     var feeds = [SegmentFeed]()
+    var source = ""
+    var busy = false
+    var cachedAt = Date()
+    func isFresh(hours: Int) -> Bool {
+        Calendar.current.dateComponents([.hour],from:cachedAt,to:Date()).hour ?? 0 < hours
+    }
     enum Pass { case opening, spread, nearby(Double) }
     struct Batch {
         let feed: Int

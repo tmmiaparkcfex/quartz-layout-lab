@@ -156,45 +156,45 @@ final class V31Tests: XCTestCase {
         let album: ObjectMap = ["channel":"电视剧","title":"三体","videos":[["number":"2","tvId":1234567,"duration":1800]]]
         XCTAssertEqual(client.iqiyiID(["data":["templates":[["albumInfo":album]]]],key)?.0,"1234567")
     }
-    func testBuiltinCacheAndCustomExtension() async throws {
-        let client = BuiltInDanmakuEngine(custom:"https://custom.invalid",http:http,cache:cache)
+    func testBuiltinCacheAndAggregatedEngine() async throws {
+        let client = BuiltInDanmakuEngine(http:http,cache:cache,base:"https://danmu.test")
         MockHTTP.reply = { req in
             switch req.url?.path {
-            case "/api/v2/search/episodes": return Stub(#"{"animes":[{"animeTitle":"Prism","episodes":[{"episodeId":23,"episodeNumber":2}]}]}"#)
-            case "/api/v2/comment/23": return Stub(#"{"comments":[{"p":"4.5,4,65535","m":"Hi"}]}"#)
+            case "/api/v2/search/episodes":
+                return Stub(#"{"animes":[{"animeTitle":"PrismProbe (2024)【外语电影】from youku","episodes":[{"episodeId":"23","episodeNumber":"2"}]}]}"#)
+            case "/api/v2/comment/23":
+                return Stub(#"{"comments":[{"p":"4.5,4,16777215,[youku]","m":"Hi"}]}"#)
             default: return Stub("{}")
             }
         }
-        let media = MediaKey(title:"Prism",season:1,episode:2)
+        let media = MediaKey(title:"PrismProbe",year:2024,season:1,episode:2)
         let rows = await client.load(media)
-        XCTAssertEqual(rows.first?.source,"自定义弹幕源")
+        XCTAssertEqual(rows.first?.source,"优酷")
         XCTAssertEqual(rows.first?.mode,.bottom)
+        XCTAssertEqual(rows.first?.colorRGB,0xffffff)
         MockHTTP.reply = { _ in XCTFail("unexpected request"); throw PrismError.denied }
         let offline = await client.load(media)
         XCTAssertEqual(rows,offline)
         MockHTTP.reply = { _ in Stub("{}") }
-        let reset = await BuiltInDanmakuEngine(http:http,cache:cache).load(media)
+        let reset = await BuiltInDanmakuEngine(http:http,cache:cache,base:"https://danmu.test").load(media,refresh:true)
         XCTAssertTrue(reset.isEmpty)
     }
-    func testOfficialFallbackAndSegmentLoad() async throws {
-        let engine = BuiltInDanmakuEngine(http:http,cache:cache)
-        MockHTTP.reply = { req in
-            guard let url = req.url else { throw PrismError.denied }
-            switch url.path {
-            case "/trpc.videosearch.mobile_search.HttpMobileRecall/MbSearchHttp":
-                let q = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first { $0.name == "query" }?.value
-                guard q == "三体 电视剧" else { return Stub("{}") }
-                return Stub(#"{"data":{"normalList":{"itemList":[{"doc":{"dataType":2},"videoInfo":{"title":"<em>三体</em>","year":2023,"typeName":"电视剧","episodeSites":[{"enName":"qq","episodeInfoList":[{"title":"1","duration":"2564","id":"x1234567890"}]}]}}]}}}"#)
-            case "/barrage/base/x1234567890":
-                return Stub(#"{"segment_index":{"0":{"segment_start":0,"segment_name":"first"}}}"#)
-            case "/barrage/segment/x1234567890/first":
-                return Stub(#"{"barrage_list":[{"content":"test","time_offset":"17000"}]}"#)
-            default: return Stub("{}")
-            }
+    func testBusyFallbackAndDenseSampling() async throws {
+        let engine = BuiltInDanmakuEngine(http:http,cache:cache,base:"https://danmu.test")
+        MockHTTP.reply = { _ in throw PrismError.busy }
+        let busy = await engine.prepare(MediaKey(title:"BusyProbe",episode:1))
+        XCTAssertTrue(busy.busy)
+        XCTAssertTrue(busy.rows.isEmpty)
+
+        let dense = (0..<60_000).compactMap {
+            Comment(Double($0/100),"scroll",$0 % 2 == 0 ? 0xff0000:0xffffff,"text\($0 % 900)","优酷")
         }
-        let result = await engine.load(MediaKey(title:"三体",year:2023,season:1,episode:1))
-        XCTAssertEqual(result.first?.source,"腾讯")
-        XCTAssertEqual(result.first?.timeSec,17)
+        let sampled = BuiltInDanmakuEngine.sample(dense)
+        XCTAssertLessThanOrEqual(sampled.count,10_000)
+        XCTAssertEqual(Set(sampled.map(\.text)).count,sampled.count)
+        XCTAssertEqual(BuiltInDanmakuEngine.normalize("【qiyi】 第1集 正片 (2024)【电影】from youku").contains("第1集"),false)
+        XCTAssertEqual(DanmuPlatform.name("[bilibili1]"),"B站")
+        XCTAssertEqual(DanmuPlatform.name("[migu]"),"咪咕")
     }
     func testClockScrubCollisionAndPause() {
         let rows = [Comment(0,"scroll",0xFFFF00,"one","test")!,Comment(0.05,"scroll",0xFFFFFF,"two","test")!,

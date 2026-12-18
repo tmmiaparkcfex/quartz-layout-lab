@@ -156,8 +156,6 @@ struct MoreSettings: View {
     @EnvironmentObject var app: Cinema
     @AppStorage("intro") private var intro = false
     @AppStorage("subtitle") private var language = SubtitleLanguage.chinese.rawValue
-    @State private var expanded = false
-    @State private var custom = ""
     var body: some View {
         ZStack(alignment:.bottom) {
             Color.black.opacity(0.52).ignoresSafeArea().onTapGesture { close() }
@@ -176,7 +174,6 @@ struct MoreSettings: View {
                 ScrollView {
                     VStack(alignment:.leading,spacing:16) {
                         playback
-                        commentSource
                         credits
                     }.padding(.bottom,24).font(Ink.card)
                 }.scrollDismissesKeyboard(.interactively)
@@ -186,20 +183,6 @@ struct MoreSettings: View {
             .autocorrectionDisabled().textInputAutocapitalization(.never).tint(Ink.cyan)
     }
     private func close() { CinemaKeyboard.dismiss(); withAnimation(Motion.stage) { app.showSettings = false } }
-    private func save() {
-        CinemaKeyboard.dismiss()
-        let value = custom.trimmingCharacters(in:.whitespacesAndNewlines)
-        if !value.isEmpty {
-            guard let url = BuiltInTVBoxImporter.webURL(value), url.query == nil else {
-                app.notice("请填写 HTTPS 或局域网根地址"); return
-            }
-        }
-        do {
-            try Vault.store(value,"danmu")
-            withAnimation(Motion.pop) { expanded = false }
-            app.notice("弹幕源设置已保存")
-        } catch { app.notice("钥匙串写入失败") }
-    }
     private var playback: some View {
         VStack(alignment:.leading,spacing:14) {
             Text("播放与字幕").font(Ink.section)
@@ -211,29 +194,7 @@ struct MoreSettings: View {
             ))
         }.padding(16).aurora(Ink.cyan.opacity(0.5))
     }
-    private var commentSource: some View {
-        VStack(alignment:.leading,spacing:10) {
-            Button {
-                CinemaKeyboard.dismiss()
-                if !expanded { custom = Vault.read(String.self,"danmu") ?? "" }
-                withAnimation(Motion.pop) { expanded.toggle() }
-            } label: {
-                HStack(spacing:6) {
-                    Text("自定义弹幕源（优酷/芒果扩展）").lineLimit(1).minimumScaleFactor(0.75)
-                    Spacer(minLength:0)
-                    Image(systemName:"chevron.right").foregroundStyle(Ink.violet)
-                        .rotationEffect(.degrees(expanded ? 90:0))
-                }.frame(minHeight:44).contentShape(Rectangle())
-            }.accessibilityIdentifier("expandDanmu")
-            if expanded {
-                TextField("danmu_api / 弹弹play v2 根地址",text:$custom).keyboardType(.URL)
-                    .padding(12).pane(14).accessibilityIdentifier("danmuInput")
-                Text("仅向信任的扩展发送片名和集数。地址保存在本机钥匙串，留空保存可关闭扩展。")
-                    .font(.caption).foregroundStyle(Ink.secondary)
-                Button("保存弹幕源") { save() }.padding(10).bubble().accessibilityIdentifier("saveDanmu")
-            }
-        }.padding(.horizontal,16).padding(.vertical,8).aurora(Ink.violet.opacity(0.52))
-    }
+    // 内置全网聚合弹幕源，已移除「自定义弹幕源」设置项（老板拍板极简）。
     private var credits: some View {
         VStack(alignment:.leading,spacing:10) {
             Text("关于 Prism · 4.6.0").font(Ink.section).foregroundStyle(.white)

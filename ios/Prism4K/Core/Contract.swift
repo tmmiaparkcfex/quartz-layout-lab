@@ -149,7 +149,7 @@ struct Candidate: Decodable {
     var priority_score: Double?
     var status: String?
 }
-enum PrismError: Error { case configuration, denied, malformed, unsupported, empty, shareDead, interrupted, quota, reauthorize }
+enum PrismError: Error { case configuration, denied, malformed, unsupported, empty, shareDead, interrupted, quota, reauthorize, busy }
 
 final class PrivateHTTP: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     static let shared = PrivateHTTP()

@@ -6,6 +6,23 @@ import FoundationXML
 import Compression
 #endif
 
+enum DanmuPlatform {
+    static let priority = ["腾讯","爱奇艺","优酷","B站","咪咕","芒果"]
+    static func name(_ raw: String) -> String {
+        let key = raw.lowercased().replacingPattern(#"^\[|\]$"#)
+        switch key {
+        case "youku": return "优酷"
+        case "qiyi", "iqiyi": return "爱奇艺"
+        case "qq", "tencent": return "腾讯"
+        case "bilibili", "bilibili1", "bili": return "B站"
+        case "migu": return "咪咕"
+        case "mango", "mgtv": return "芒果"
+        default: return raw.isEmpty ? "" : raw
+        }
+    }
+    static func rank(_ name: String) -> Int { priority.firstIndex(of:name) ?? priority.count }
+}
+
 struct Comment: Codable, Hashable {
     enum Mode: String, Codable { case scroll, top, bottom }
     let timeSec: Double
@@ -42,6 +59,18 @@ struct Comment: Codable, Hashable {
             }
             let t = Double(row.str("time_sec","time","t")) ?? Double(row.str("time_ms")).map { $0/1000 }
             return Comment(t,row.str("mode"),color(row.str("color_rgb","color_hex","color")),row.str("text","content","m"),source)
+        }
+    }
+    /// 弹弹play / danmu_api v2：`p = 时间,方向,十进制RGB,平台来源`。
+    static func danmuAPI(_ obj: ObjectMap, platform: String = "") -> [Comment] {
+        if obj["is_live"] as? Bool == false { return [] }
+        let rows = obj["comments"] as? [ObjectMap] ?? obj.rows("comments") ?? obj.rows("data")
+        return rows.compactMap { row in
+            let p = row.str("p").components(separatedBy:",")
+            guard p.count >= 3 else { return nil }
+            let source = p.count >= 4 ? DanmuPlatform.name(p[3]) : platform
+            return Comment(Double(p[0]),p[1],color(p[2]),row.str("m","text"),
+                           source.isEmpty ? platform : source)
         }
     }
     static func tencent(_ obj: ObjectMap) -> [Comment] {

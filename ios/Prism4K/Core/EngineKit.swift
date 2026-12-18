@@ -92,9 +92,10 @@ struct EngineCache {
 struct EngineHTTP {
     var transport = Transport()
     func bytes(_ address: String, _ query: [String:String] = [:], headers: [String:String] = [:],
-               post: Data? = nil, limit: Int = 5_242_880) async throws -> Data {
+               post: Data? = nil, limit: Int = 5_242_880, allowPlainHTTP: Bool = false) async throws -> Data {
         guard var parts = URLComponents(string:address), let u = parts.url, Endpoint.valid(u),
-              u.scheme == "https" || Endpoint.isLocal(u) else { throw PrismError.denied }
+              u.scheme == "https" || Endpoint.isLocal(u) ||
+              (allowPlainHTTP && u.scheme == "http") else { throw PrismError.denied }
         if !query.isEmpty {
             parts.queryItems = (parts.queryItems ?? []) + query.map { URLQueryItem(name:$0.key,value:$0.value) }
             parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of:"+",with:"%2B")
@@ -108,12 +109,15 @@ struct EngineHTTP {
             req.setValue("application/json",forHTTPHeaderField:"Content-Type")
         }
         let reply = try await transport.send(req,limit:limit)
-        if reply.code == 429, url.host == "api.themoviedb.org" { throw PrismError.quota }
+        if reply.code == 429 { throw PrismError.busy }
         guard (200..<300).contains(reply.code) else { throw PrismError.denied }
         return reply.data
     }
-    func json(_ address: String, _ query: [String:String] = [:], headers: [String:String] = [:], post: Data? = nil) async throws -> ObjectMap {
-        let data = try await bytes(address,query,headers:headers,post:post)
+    func json(_ address: String, _ query: [String:String] = [:], headers: [String:String] = [:],
+              post: Data? = nil, limit: Int = 5_242_880,
+              allowPlainHTTP: Bool = false) async throws -> ObjectMap {
+        let data = try await bytes(address,query,headers:headers,post:post,
+                                   limit:limit,allowPlainHTTP:allowPlainHTTP)
         guard let object = try JSONSerialization.jsonObject(with:data) as? ObjectMap else { throw PrismError.malformed }
         return object
     }
