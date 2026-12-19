@@ -163,6 +163,27 @@ struct MediaCatalog {
         }.sorted { $0.number < $1.number }
     }
 
+    private func directStreamURL(_ direct: String) -> URL? {
+        guard !direct.isEmpty, !direct.contains("\\"), let raw = SubscriptionHTTP.encoded(direct),
+              var base = URLComponents(url:root,resolvingAgainstBaseURL:true) else { return nil }
+        // An empty directory component can append two slashes on Darwin.
+        // Specify the directory boundary explicitly, without touching the
+        // server's escaped path segments or parsing/rebuilding signed queries.
+        let prefix = MediaServer.encodedPrefix(base)
+        base.percentEncodedPath = prefix + "/"
+        guard let directory = base.url, let link = URL(string:raw,relativeTo:directory)?.absoluteURL,
+              Endpoint.valid(link), link.pathExtension.lowercased() != "m3u8" else { return nil }
+        guard root.sameServer(link) else {
+            return RangedHTTP.publicDestination(link,from:root,fields:headers) ? link:nil
+        }
+        guard !prefix.isEmpty, var parts = URLComponents(url:link,resolvingAgainstBaseURL:false),
+              parts.percentEncodedPath.lowercased().hasPrefix("/videos/"),
+              !parts.percentEncodedPath.hasPrefix(base.percentEncodedPath) else { return link }
+        parts.percentEncodedPath = prefix + parts.percentEncodedPath
+        guard let prefixed = parts.url, root.sameServer(prefixed) else { return nil }
+        return prefixed
+    }
+
     func playback(_ id: String) async throws -> Stream {
         guard Endpoint.safeID(id) else { throw MediaServerError.address }
         let info: ObjectMap
@@ -179,26 +200,8 @@ struct MediaCatalog {
         }
         fallback.append(queryItems:[.init(name:"Static",value:"true")])
         if Endpoint.safeID(sourceID) { fallback.append(queryItems:[.init(name:"MediaSourceId",value:sourceID)]) }
-        var url = fallback
-        var alternate: URL?
-        let direct = source.str("DirectStreamUrl")
-        if !direct.isEmpty, !direct.contains("\\"), let raw = SubscriptionHTTP.encoded(direct),
-           let link = URL(string:raw,relativeTo:root.appendingPathComponent("",isDirectory:true))?.absoluteURL,
-           Endpoint.valid(link), link.pathExtension.lowercased() != "m3u8" {
-            if root.sameServer(link) {
-                let prefix = root.path.trimmingCharacters(in:CharacterSet(charactersIn:"/"))
-                if !prefix.isEmpty, link.path.lowercased().hasPrefix("/videos/"),
-                   var parts = URLComponents(url:link,resolvingAgainstBaseURL:false) {
-                    let encoded = URLComponents(url:root,resolvingAgainstBaseURL:false)?.percentEncodedPath ?? ""
-                    parts.percentEncodedPath = encoded.trimmingCharacters(in:CharacterSet(charactersIn:"/")).isEmpty
-                        ? parts.percentEncodedPath : "/"+encoded.trimmingCharacters(in:CharacterSet(charactersIn:"/"))+parts.percentEncodedPath
-                    if let prefixed = parts.url, root.sameServer(prefixed) { url = prefixed }
-                } else { url = link }
-                if fallback != url { alternate = fallback }
-            } else if RangedHTTP.publicDestination(link,from:root,fields:headers) {
-                url = link
-            }
-        }
+        let url = directStreamURL(source.str("DirectStreamUrl")) ?? fallback
+        let alternate = root.sameServer(url) && url != fallback ? fallback:nil
         let subtitles = source.rows("MediaStreams").compactMap { track -> ServerSubtitle? in
             guard Endpoint.safeID(sourceID), track.str("Type") == "Subtitle", track["IsExternal"] as? Bool == true,
                   let index = Int(track.str("Index")), index >= 0 else { return nil }

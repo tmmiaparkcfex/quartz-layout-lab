@@ -24,6 +24,13 @@ struct MediaServer {
         let userID, token: String
         var status = 0
     }
+    // Only literal trailing separators belong to the join. In particular,
+    // decoding .path before trimming would turn an escaped %2F into a slash.
+    static func encodedPrefix(_ parts: URLComponents) -> String {
+        var path = parts.percentEncodedPath
+        while path.last == "/" { path.removeLast() }
+        return path
+    }
     static func base(_ value: String, smb: Bool = false, confirmed: Bool = false) throws -> URL {
         let raw = value.trimmingCharacters(in:.whitespacesAndNewlines)
         let address = raw.contains("://") ? raw : (smb ? "smb://" : "https://") + raw
@@ -33,7 +40,7 @@ struct MediaServer {
               parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
               (1...65535).contains(parts.port ?? 1) else { throw MediaServerError.address }
         parts.scheme = parts.scheme?.lowercased()
-        while parts.path.hasSuffix("/") { parts.path.removeLast() }
+        parts.percentEncodedPath = encodedPrefix(parts)
         guard let u = parts.url, smb ? u.scheme == "smb" : Endpoint.valid(u) else { throw MediaServerError.address }
         if u.scheme == "http" && !confirmed { throw MediaServerError.insecure }
         return u

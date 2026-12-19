@@ -188,10 +188,18 @@ final class V462Tests: XCTestCase {
     }
 
     func testPlaybackProfilePrefixesQueryAndRangeFallback() async throws {
+        let trailing = try XCTUnwrap(URL(string:"https://media.invalid/emby/"))
+        for base in [root,trailing] {
+            try await checkPlayback(MediaCatalog(root:base,userID:"viewer",headers:catalog.headers,transport:mock))
+        }
+    }
+
+    private func checkPlayback(_ catalog: MediaCatalog) async throws {
         for path in ["/videos/v/file","/emby/videos/v/file","videos/v/file"] {
             MockHTTP.reply = { request in
                 let url = try XCTUnwrap(request.url)
                 if url.path.hasSuffix("/PlaybackInfo") {
+                    XCTAssertEqual(url.path,"/emby/Items/v/PlaybackInfo")
                     XCTAssertEqual(request.httpMethod,"POST")
                     XCTAssertEqual(url.query,"AutoOpenLiveStream=true&IsPlayback=true&UserId=viewer")
                     let body = try JSONSerialization.jsonObject(with:request.requestBytes()) as? ObjectMap
@@ -205,7 +213,10 @@ final class V462Tests: XCTestCase {
                     return Stub("data",code:206,["Content-Range":"bytes 0-3/90"])
                 }
                 XCTAssertEqual(request.value(forHTTPHeaderField:"X-Emby-Token"),"fixture-only")
-                if url.path == "/emby/videos/v/file" { return Stub(code:404) }
+                if url.path == "/emby/videos/v/file" {
+                    XCTAssertEqual(url.query,"sig=a%2Bb%2F%3D&n=2")
+                    return Stub(code:404)
+                }
                 XCTAssertEqual(url.path,"/emby/Videos/v/stream.mp4")
                 XCTAssertEqual(url.query,"Static=true&MediaSourceId=source")
                 return Stub(code:302,["Location":"https://cdn.invalid/file?x=a%2Fb"])
@@ -213,9 +224,47 @@ final class V462Tests: XCTestCase {
             let stream = try await catalog.playback("v")
             XCTAssertEqual(stream.ticket.url.path,"/emby/videos/v/file")
             XCTAssertEqual(stream.ticket.url.query,"sig=a%2Bb%2F%3D&n=2")
-            let (data,size) = try await RangedHTTP.read(stream.ticket,0..<4,transport:mock)
+            var statuses = [Int]()
+            let (data,size) = try await RangedHTTP.read(stream.ticket,0..<4,transport:mock) { statuses.append($0) }
+            XCTAssertEqual(statuses,[404,302,206])
             XCTAssertEqual(size,90)
             XCTAssertEqual(data,Data("data".utf8))
+        }
+    }
+
+    func testPlaybackPreservesEscapesAndAuthority() async throws {
+        let origin = "https://media.invalid"
+        let prefix = "/proxy%2Ftenant//emby"
+        let resource = "videos/a%2Fb%20c//file?sig=a%2Bb%2F%3D&n=2&n=1+x"
+        let local = origin + prefix + "/" + resource
+        let external = "https://cdn.invalid/" + resource
+        for (path,direct,expected) in [
+            ("",resource,origin+"/"+resource),
+            (prefix+"/",resource,local),
+            (prefix,"/"+resource,local),
+            (prefix+"/",prefix+"/"+resource,local),
+            (prefix,local,local),
+            (prefix+"/","//cdn.invalid/"+resource,external),
+            (prefix,external,external)
+        ] {
+            let base = try MediaServer.base(origin+path)
+            let client = MediaCatalog(root:base,userID:"viewer",headers:catalog.headers,transport:mock)
+            MockHTTP.reply = { request in
+                let url = try XCTUnwrap(request.url)
+                if url.path.hasSuffix("/PlaybackInfo") {
+                    return Stub(#"{"MediaSources":[{"Id":"source","DirectStreamUrl":"\#(direct)"}]}"#)
+                }
+                XCTAssertEqual(url.absoluteString,expected)
+                XCTAssertEqual(request.value(forHTTPHeaderField:"Range"),"bytes=4-6")
+                XCTAssertEqual(request.value(forHTTPHeaderField:"X-Emby-Token"),expected == external ? nil:"fixture-only")
+                return Stub("abc",code:206,["Content-Range":"bytes 4-6/7"])
+            }
+            let ticket = try await client.playback("v").ticket
+            XCTAssertEqual(ticket.url.absoluteString,expected)
+            if expected == external { XCTAssertNil(ticket.fallbackURL) }
+            let (bytes,length) = try await RangedHTTP.read(ticket,4..<7,transport:mock)
+            XCTAssertEqual(bytes,Data("abc".utf8))
+            XCTAssertEqual(length,7)
         }
     }
 
