@@ -33,8 +33,8 @@ final class V45Tests: XCTestCase {
         XCTAssertEqual(Int(bytes[20]) << 24 | Int(bytes[21]) << 16 | Int(bytes[22]) << 8 | Int(bytes[23]),1024)
         XCTAssertEqual(bytes[25],2) // RGB, opaque, no alpha channel
         let project = try String(contentsOf:root.appendingPathComponent("project.yml"),encoding:.utf8)
-        XCTAssertTrue(project.contains("MARKETING_VERSION: 4.6.1"))
-        XCTAssertTrue(project.contains("CURRENT_PROJECT_VERSION: 47"))
+        XCTAssertTrue(project.contains("MARKETING_VERSION: 4.6.2"))
+        XCTAssertTrue(project.contains("CURRENT_PROJECT_VERSION: 48"))
         XCTAssertTrue(project.contains("ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon"))
         XCTAssertTrue(project.contains("CFBundleDisplayName: Prism"))
         let theatre = try String(contentsOf:root.appendingPathComponent("Prism4K/UI/Theatre.swift"),encoding:.utf8)

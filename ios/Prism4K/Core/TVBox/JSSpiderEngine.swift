@@ -15,6 +15,8 @@ struct JSSpiderVideo: Equatable {
 struct JSSpiderResult: Equatable {
     var videos: [JSSpiderVideo]
     var categories: [String]
+    var catalog: URL?
+    var document: Data?
 }
 
 enum JSSpiderError: Error {
@@ -25,7 +27,7 @@ enum JSSpiderError: Error {
 /// and exposes no callback, interpreter or network bridge to the document.
 struct JSSpiderEngine {
     var http = EngineHTTP()
-    static let timeout: TimeInterval = 6
+    static let timeout: TimeInterval = 1.5
     static let maxScriptBytes = 2_097_152
     static let maxResponseBytes = 2_097_152
 
@@ -124,18 +126,56 @@ struct JSSpiderEngine {
     // Treat these responses as inert data. No interpreter, host bridge,
     // script evaluation or nested calls from the document.
     func discover(scriptURL: URL) async throws -> JSSpiderResult {
-        let reply = try await SubscriptionHTTP(transport:http.transport).get(scriptURL)
-        guard let text = String(data:reply.data,encoding:.utf8) else { throw JSSpiderError.malformed }
-        return try await discover(script:text,scriptURL:scriptURL)
+        let deadline = ProcessInfo.processInfo.systemUptime + Self.timeout
+        // The streaming race does not join a stuck platform resolver. Losing
+        // work is cancelled, cannot publish, and has no script/network bridge.
+        let stream = AsyncThrowingStream<JSSpiderResult,Error> { continuation in
+            let reader = Task {
+                do {
+                    let reply = try await SubscriptionHTTP(transport:http.transport)
+                        .get(scriptURL,limit:Self.maxScriptBytes,timeout:Self.timeout)
+                    try Task.checkCancellation()
+                    let text = try SubscriptionDocument.text(reply.data)
+                    let result = try await discover(script:text,scriptURL:reply.response.url ?? scriptURL,deadline:deadline)
+                    continuation.yield(result)
+                    continuation.finish()
+                } catch { continuation.finish(throwing:error) }
+            }
+            let timer = Task {
+                do { try await Task.sleep(nanoseconds:1_500_000_000) }
+                catch { return }
+                continuation.finish(throwing:JSSpiderError.timeout)
+            }
+            continuation.onTermination = { _ in reader.cancel(); timer.cancel() }
+        }
+        for try await result in stream { try Task.checkCancellation(); return result }
+        throw CancellationError()
     }
-    func discover(script: String,scriptURL: URL) async throws -> JSSpiderResult {
+    func discover(script: String,scriptURL: URL,
+                  deadline: TimeInterval = ProcessInfo.processInfo.systemUptime + Self.timeout) async throws -> JSSpiderResult {
         guard Self.allowedRequest(scriptURL), script.utf8.count <= Self.maxScriptBytes else { throw JSSpiderError.denied }
         var data = script.trimmingCharacters(in:.whitespacesAndNewlines)
-        if data.hasPrefix("export default ") { data.removeFirst("export default ".count) }
+        data = data.replacingPattern(#"^(?:export\s+default\s+|(?:const|let|var)\s+rule\s*=\s*)"#,with:"")
         if data.last == ";" { data.removeLast() }
-        guard data.first == "{", let obj = try JSONSerialization.jsonObject(with:Data(data.utf8)) as? ObjectMap else {
+        guard data.first == "{", let obj = try SubscriptionDocument.json(data,deadline:deadline) as? ObjectMap else {
             throw JSSpiderError.unsupported
         }
-        return Self.parseResult(obj)
+        var result = Self.parseResult(obj)
+        if obj["list"] is [ObjectMap] || obj["data"] != nil {
+            result.document = try JSONSerialization.data(withJSONObject:obj)
+        }
+        // A literal endpoint goes through the same bounded CMS queue as sites.
+        // Never expand JS expressions, template variables, callbacks or headers.
+        let raw = obj.str("url","list_url","api")
+        let host = obj.str("host")
+        let base = host.isEmpty ? scriptURL : SubscriptionHTTP.resolve(host,from:scriptURL)
+        if let base, !raw.isEmpty, !raw.contains(where:{ "{}$".contains($0) }),
+           !["fyclass","fypage","fyfilter"].contains(where:raw.lowercased().contains),
+           let endpoint = SubscriptionHTTP.resolve(raw,from:base) {
+            result.catalog = endpoint
+        }
+        try Task.checkCancellation()
+        guard ProcessInfo.processInfo.systemUptime < deadline else { throw JSSpiderError.timeout }
+        return result
     }
 }

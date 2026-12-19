@@ -23,6 +23,7 @@ struct MediaCatalog {
     struct Stream {
         let ticket: DirectStreamTicket
         let subtitles: [ServerSubtitle]
+        var sourceCount = 0
     }
 
     private func request(_ path: String, _ query: [String:String] = [:], post: Bool = false) async throws -> ObjectMap {
@@ -38,7 +39,9 @@ struct MediaCatalog {
         if post {
             r.httpMethod = "POST"
             r.setValue("application/json",forHTTPHeaderField:"Content-Type")
-            r.httpBody = Data("{}".utf8)
+            r.httpBody = try JSONSerialization.data(withJSONObject:[
+                "DeviceProfile":["DirectPlayProfiles":[["Type":"Video"]]]
+            ])
         }
         let reply = try await transport.media(r,limit:8*1024*1024)
         switch reply.code {
@@ -89,6 +92,50 @@ struct MediaCatalog {
                          overview:item.str("Overview"),year:Int(item.str("ProductionYear")))
         }
     }
+    struct Section {
+        let view: ViewRef?
+        let titles: [Title]
+    }
+
+    /// Load at most three non-empty views. Unloaded view names remain available
+    /// for selection, without fetching every library on the first connection.
+    func initial() async throws -> (views:[ViewRef], sections:[Section]) {
+        let all = try await views()
+        if all.isEmpty { return ([],[Section(view:nil,titles:try await page(1))]) }
+        // Two bounded waves, one shared deadline. A slow fourth library
+        // must not hold the first two hostage or trigger a serial tail scan.
+        let ready = try await withThrowingTaskGroup(of:(Int,Section?).self) { group in
+            group.addTask {
+                try await Task.sleep(nanoseconds:1_500_000_000)
+                return (-1,nil)
+            }
+            defer { group.cancelAll() }
+            var result = [(Int,Section)]()
+            outer: for start in stride(from:0,to:min(6,all.count),by:3) {
+                let end = min(start+3,all.count)
+                for index in start..<end {
+                    let view = all[index]
+                    group.addTask {
+                        do {
+                            let titles = try await page(1,view:view.id)
+                            return (index,titles.isEmpty ? nil:Section(view:view,titles:titles))
+                        } catch MediaServerError.credentials { throw MediaServerError.credentials }
+                        catch { try Task.checkCancellation(); return (index,nil) }
+                    }
+                }
+                for _ in start..<end {
+                    guard let (index,section) = try await group.next(), index >= 0 else { break outer }
+                    if let section { result.append((index,section)) }
+                }
+                if result.count >= 3 { break }
+            }
+            return result.sorted { $0.0 < $1.0 }.prefix(3).map { $0.1 }
+        }
+        try Task.checkCancellation()
+        if ready.isEmpty { return (all,[Section(view:nil,titles:try await page(1))]) }
+        return (all,ready)
+    }
+
     func seasons(_ series: String) async throws -> [Season] {
         guard Endpoint.safeID(series) else { throw MediaServerError.address }
         let rows = try await items("Shows/\(series)/Seasons",userQuery)
@@ -119,20 +166,35 @@ struct MediaCatalog {
     func playback(_ id: String) async throws -> Stream {
         guard Endpoint.safeID(id) else { throw MediaServerError.address }
         let info: ObjectMap
-        do { info = try await request("Items/\(id)/PlaybackInfo",userQuery,post:true) }
-        catch PrismError.unsupported { info = try await request("Items/\(id)/PlaybackInfo",userQuery) }
-        guard let source = info.rows("MediaSources").first, info.str("ErrorCode").isEmpty else { throw MediaServerError.refused }
+        var query = userQuery
+        query["IsPlayback"] = "true"
+        query["AutoOpenLiveStream"] = "true"
+        do { info = try await request("Items/\(id)/PlaybackInfo",query,post:true) }
+        catch PrismError.unsupported { info = try await request("Items/\(id)/PlaybackInfo",query) }
+        guard let source = info.rows("MediaSources").first(where:{ !$0.isEmpty }), info.str("ErrorCode").isEmpty else { throw MediaServerError.refused }
         let sourceID = source.str("Id")
         var fallback = root.appendingPathComponent("Videos/\(id)/stream")
+        if let ext = source.str("Container").capture("^[a-z0-9]{1,10}$"), ext.lowercased() != "m3u8" {
+            fallback.appendPathExtension(ext)
+        }
         fallback.append(queryItems:[.init(name:"Static",value:"true")])
         if Endpoint.safeID(sourceID) { fallback.append(queryItems:[.init(name:"MediaSourceId",value:sourceID)]) }
         var url = fallback
+        var alternate: URL?
         let direct = source.str("DirectStreamUrl")
         if !direct.isEmpty, !direct.contains("\\"), let raw = SubscriptionHTTP.encoded(direct),
            let link = URL(string:raw,relativeTo:root.appendingPathComponent("",isDirectory:true))?.absoluteURL,
            Endpoint.valid(link), link.pathExtension.lowercased() != "m3u8" {
             if root.sameServer(link) {
-                url = link
+                let prefix = root.path.trimmingCharacters(in:CharacterSet(charactersIn:"/"))
+                if !prefix.isEmpty, link.path.lowercased().hasPrefix("/videos/"),
+                   var parts = URLComponents(url:link,resolvingAgainstBaseURL:false) {
+                    let encoded = URLComponents(url:root,resolvingAgainstBaseURL:false)?.percentEncodedPath ?? ""
+                    parts.percentEncodedPath = encoded.trimmingCharacters(in:CharacterSet(charactersIn:"/")).isEmpty
+                        ? parts.percentEncodedPath : "/"+encoded.trimmingCharacters(in:CharacterSet(charactersIn:"/"))+parts.percentEncodedPath
+                    if let prefixed = parts.url, root.sameServer(prefixed) { url = prefixed }
+                } else { url = link }
+                if fallback != url { alternate = fallback }
             } else if RangedHTTP.publicDestination(link,from:root,fields:headers) {
                 url = link
             }
@@ -144,7 +206,7 @@ struct MediaCatalog {
             return ServerSubtitle(url:root.appendingPathComponent("Videos/\(id)/\(sourceID)/Subtitles/\(index)/Stream.\(ext)"),
                                   label:track.str("DisplayTitle","Language"),headers:headers)
         }
-        return Stream(ticket:DirectStreamTicket(url:url,headers:headers,privateOrigin:root),subtitles:subtitles)
+        return Stream(ticket:DirectStreamTicket(url:url,headers:headers,privateOrigin:root,fallbackURL:alternate),subtitles:subtitles,sourceCount:info.rows("MediaSources").count)
     }
 }
 

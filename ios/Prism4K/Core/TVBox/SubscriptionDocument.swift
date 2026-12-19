@@ -1,4 +1,9 @@
 import Foundation
+#if os(Windows)
+import WinSDK
+#elseif canImport(Darwin)
+import CoreFoundation
+#endif
 #if canImport(FoundationXML)
 import FoundationXML
 #endif
@@ -7,12 +12,47 @@ import FoundationXML
 // commas. Not an interpreter. Reject unterminated strings/comments and deep
 // containers before Foundation builds an object graph.
 enum SubscriptionDocument {
-    static func json(_ text: String) throws -> Any {
+    static func text(_ bytes: Data) throws -> String {
+        guard !bytes.isEmpty, bytes.count <= BuiltInTVBoxImporter.cap else { throw PrismError.malformed }
+        func decode(_ data: Data) -> String? {
+            if let utf = String(data:data,encoding:.utf8) { return utf }
+            #if os(Windows)
+            return data.withUnsafeBytes { raw -> String? in
+                guard let ptr = raw.bindMemory(to:CChar.self).baseAddress else { return nil }
+                let size = MultiByteToWideChar(54936,8,ptr,Int32(raw.count),nil,0)
+                guard size > 0 else { return nil }
+                var wide = [UInt16](repeating:0,count:Int(size))
+                guard MultiByteToWideChar(54936,8,ptr,Int32(raw.count),&wide,size) == size else { return nil }
+                return String(decoding:wide,as:UTF16.self)
+            }
+            #elseif canImport(Darwin)
+            let gb = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
+            return String(data:data,encoding:String.Encoding(rawValue:gb))
+            #else
+            return nil
+            #endif
+        }
+        // A marker inside a plain JSON string must never replace its document.
+        let first = bytes.first { $0 > 32 }
+        if first != 123 && first != 91 && first != 35 && first != 60 {
+            let start = bytes.prefix(4096).range(of:Data("**".utf8))?.upperBound ?? bytes.startIndex
+            let body = bytes[start...].filter { ![9,10,13,32].contains($0) }
+            if let binary = Data(base64Encoded:body), let value = decode(binary),
+               let lead = value.first(where:{ !$0.isWhitespace && $0 != "\u{feff}" }), lead == "{" || lead == "[" {
+                return value
+            }
+        }
+        guard let plain = decode(bytes) else { throw PrismError.malformed }
+        return plain
+    }
+
+    static func json(_ text: String, deadline: TimeInterval? = nil) throws -> Any {
         let b = Array(text.utf8)
         var i = 0, depth = 0, last: UInt8 = 0, quote: UInt8 = 0
         var result = [UInt8]()
         func identifier(_ c: UInt8) -> Bool { (65...90).contains(c) || (97...122).contains(c) || c == 95 }
         while i < b.count {
+            if let deadline, i % 1024 == 0, ProcessInfo.processInfo.systemUptime >= deadline { throw JSSpiderError.timeout }
             let c = b[i]; i += 1
             if quote != 0 {
                 if c == 92 {

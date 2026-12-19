@@ -34,7 +34,8 @@ final class V33Tests: XCTestCase {
             XCTAssertEqual(req.value(forHTTPHeaderField:"User-Agent"),"okhttp/3.15")
             XCTAssertNil(req.value(forHTTPHeaderField:"Cookie"))
             XCTAssertNil(req.value(forHTTPHeaderField:"Authorization"))
-            XCTAssertEqual(req.timeoutInterval,8)
+            XCTAssertEqual(req.timeoutInterval,15)
+            XCTAssertEqual(req.value(forHTTPHeaderField:"Accept-Encoding"),"gzip, deflate")
             switch req.url?.path {
             case "/folder/list.json": return Stub(raw)
             case "/folder/a.m3u":

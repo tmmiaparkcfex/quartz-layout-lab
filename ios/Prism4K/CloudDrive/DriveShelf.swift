@@ -41,8 +41,13 @@ struct DriveShelf {
 
 extension Drive {
     enum Access: Equatable { case qr, device, client, server }
-    static let primaryChinese: [Drive] = [.quark,.aliyun,.baidu,.pan115,.pan123,.uc,.tianyi_cloud,.mobile_cloud,.xunlei]
-    static let secondaryGateways: [Drive] = [.pikpak,.openlist]
+    static let primaryChinese: [Drive] = [.quark,.uc,.tianyi_cloud,.mobile_cloud,.xunlei,.pikpak]
+    static let secondaryGateways: [Drive] = [.openlist,.aliyun,.baidu,.pan115,.pan123]
+    static let moreLabel = "更多国际与自建网关（需开放平台配置或通过 OpenList 挂载）"
+    var requiresApp: Bool { accessMode == .device || accessMode == .client }
+    func acceptsCallback(_ generation: UUID,current: UUID,selected: Drive?,cancelled: Bool) -> Bool {
+        !cancelled && generation == current && self == selected
+    }
     var accessMode: Access {
         switch self {
         case .baidu, .aliyun, .pan115: .device

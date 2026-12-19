@@ -31,14 +31,16 @@ struct StallGate {
     private var lastMovement: Double?
     private var latched = false
 
-    mutating func sample(now: Double, position: Double, phase: Phase, hasBackup: Bool) -> Decision {
+    mutating func sample(now: Double, position: Double, phase: Phase, hasBackup: Bool, live: Bool = false) -> Decision {
         guard phase == .playing, position.isFinite, position >= 0 else { self = Self(); return .wait }
         if lastPosition == nil || abs(position - (lastPosition ?? 0)) > 0.01 {
             lastMovement = now
             lastPosition = position
             latched = false
         }
-        guard !latched, let lastMovement, now - lastMovement > 2.5 else { return .wait }
+        guard !latched, let lastMovement else { return .wait }
+        let elapsed = now-lastMovement
+        guard live ? HLSPlaybackPolicy.stalled(elapsed,live:true) : elapsed > 2.5 else { return .wait }
         latched = true
         return hasBackup ? .switchAt(position) : .exhausted
     }

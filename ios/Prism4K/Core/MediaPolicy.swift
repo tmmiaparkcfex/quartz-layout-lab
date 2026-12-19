@@ -22,6 +22,7 @@ struct MediaServer {
     struct Session {
         let base: URL
         let userID, token: String
+        var status = 0
     }
     static func base(_ value: String, smb: Bool = false, confirmed: Bool = false) throws -> URL {
         let raw = value.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -43,6 +44,31 @@ struct MediaServer {
         }
         return [base,base.appendingPathComponent("emby")]
     }
+    // Discovery never sends a login, device identifier, token or cookie.
+    // A plaintext result is a suggestion, never permission to send credentials.
+    func discover(_ input: String) async throws -> URL {
+        let secure = try Self.base(input,confirmed:true)
+        if input.contains("://") { return secure }
+        func probe(_ base: URL) async throws -> Int {
+            let request = URLRequest(url:base.appendingPathComponent("System/Info/Public"),timeoutInterval:4)
+            return try await transport.media(request,limit:128*1024).code
+        }
+        do {
+            _ = try await probe(secure)
+            return secure
+        } catch let failure as URLError {
+            guard [.secureConnectionFailed,.cannotConnectToHost,.networkConnectionLost,.timedOut].contains(failure.code)
+            else { throw MediaServerError.unavailable }
+        }
+        try Task.checkCancellation()
+        var parts = URLComponents(url:secure,resolvingAgainstBaseURL:false)
+        parts?.scheme = "http"
+        guard let plain = parts?.url else { throw MediaServerError.address }
+        let status = try await probe(plain)
+        guard [200,401,403,404,405].contains(status) else { throw MediaServerError.unavailable }
+        return plain
+    }
+
     static func headers(device: String, client: String, token: String = "") -> [String:String] {
         func safe(_ value: String) -> Bool {
             !value.isEmpty && value.utf8.count <= 80 &&
@@ -51,7 +77,7 @@ struct MediaServer {
         let name = safe(client) ? client : "Prism"
         let id = safe(device) ? device : "local"
         var fields = ["Accept":"application/json",
-                      "X-Emby-Authorization":"MediaBrowser Client=\"\(name)\", Device=\"iPhone\", DeviceId=\"\(id)\", Version=\"4.6.1\""]
+                      "X-Emby-Authorization":"MediaBrowser Client=\"\(name)\", Device=\"iPhone\", DeviceId=\"\(id)\", Version=\"4.6.2\""]
         if !token.isEmpty { fields["X-Emby-Token"] = token }
         return fields
     }
@@ -82,12 +108,12 @@ struct MediaServer {
             guard let obj = try? JSONSerialization.jsonObject(with:result.data) as? ObjectMap else { continue }
             if api {
                 guard !obj.str("Id","ServerName","Version").isEmpty else { continue }
-                return Session(base:root,userID:"",token:password)
+                return Session(base:root,userID:"",token:password,status:result.code)
             }
             let token = obj.str("AccessToken"), id = obj.mapAt("User").str("Id")
             guard Endpoint.safeID(id), !token.isEmpty, token.utf8.count < 4096,
                   token.utf8.allSatisfy({ (33...126).contains($0) }) else { throw MediaServerError.malformed }
-            return Session(base:root,userID:id,token:token)
+            return Session(base:root,userID:id,token:token,status:result.code)
         }
         throw MediaServerError.malformed
     }

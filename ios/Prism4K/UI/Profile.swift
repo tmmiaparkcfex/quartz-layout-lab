@@ -112,17 +112,34 @@ struct Profile: View {
         app.initialDrive = drive
         withAnimation(Motion.stage) { app.binding = true }
     }
+    @State private var expandedGateways = false
     private var passes: some View {
         let shelf = app.driveShelf
-        let visible = shelf.ordered.filter { Drive.primaryChinese.contains($0) || shelf.required.contains($0) || app.drives.contains($0) }
-        return ScrollView(.horizontal) {
+        let visible = shelf.ordered.filter { Drive.primaryChinese.contains($0) }
+        let more = shelf.ordered.filter { Drive.secondaryGateways.contains($0) }
+        return VStack(alignment:.leading,spacing:6) {
+            passRow(visible,prefix:"quickPass",shelf:shelf)
+            Button {
+                withAnimation(Motion.pop) { expandedGateways.toggle() }
+            } label: {
+                HStack {
+                    Text(Drive.moreLabel).multilineTextAlignment(.leading)
+                    Spacer()
+                    Image(systemName:expandedGateways ? "chevron.up":"chevron.down")
+                }.font(.caption).frame(minHeight:44).foregroundStyle(Ink.secondary)
+            }.accessibilityIdentifier("profileGateways")
+            if expandedGateways { passRow(more,prefix:"pass",shelf:shelf) }
+        }
+    }
+    private func passRow(_ visible: [Drive],prefix: String,shelf: DriveShelf) -> some View {
+        ScrollView(.horizontal) {
             HStack(spacing:10) {
                 ForEach(Array(visible.enumerated()),id:\.element) { index, drive in
                     let needed = shelf.required.contains(drive)
                     Button { open(drive) } label: {
                         PassFace(drive:drive,active:app.drives.contains(drive),needed:needed)
                             .frame(width:138)
-                    }.accessibilityIdentifier("pass\(index)").accessibilityLabel(drive.name)
+                    }.accessibilityIdentifier(prefix+String(index)).accessibilityLabel(drive.name)
                         .accessibilityValue(needed ? "订阅源需要":drive.caption)
                 }
             }.padding(.vertical,4)

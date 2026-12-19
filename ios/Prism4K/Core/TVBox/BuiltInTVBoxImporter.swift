@@ -9,6 +9,11 @@ struct TVBoxVideo: Equatable, Codable {
     var playlist = false
     var passcode: String?
     var group: String?
+    var seriesTitle: String?
+    var seriesID: String?
+    var episode: Int?
+    var episodeTitle: String?
+    var remarks: String?
 }
 
 struct TVBoxReport {
@@ -38,7 +43,7 @@ struct TVBoxReport {
             return prefix + JSSpiderEngine.humanJarGuidance()
         }
         let live = Set(videos.filter(\.live).map { LiveChannelGuide.canonicalName($0.name) }).count
-        let onDemand = videos.filter { !$0.live }.count
+        let onDemand = Set(videos.filter { !$0.live }.map { $0.seriesID ?? $0.url.absoluteString }).count
         if videos.isEmpty { return nil }
         return onDemand > 0 ? "已导入 \(onDemand) 部点播" + (live > 0 ? " · \(live) 个直播频道" : "") : "已整理 \(live) 个直播频道"
     }
@@ -47,7 +52,7 @@ struct TVBoxReport {
 struct BuiltInTVBoxImporter {
     var http = EngineHTTP()
     var require4K = false
-    static let cap = 2_097_152
+    static let cap = 8 * 1024 * 1024
     // Also used by subtitle and comment engines. Keep their policy unchanged.
     static func webURL(_ string: String) -> URL? {
         guard let u = URL(string:string), Endpoint.valid(u),
@@ -58,6 +63,9 @@ struct BuiltInTVBoxImporter {
         var url: URL
         var live: Bool
         var script = false
+        var repository = false
+        var depth = 0
+        var lane: Int { repository ? 0 : (live ? 2:1) }
     }
     private struct Page {
         var report = TVBoxReport()
@@ -68,6 +76,15 @@ struct BuiltInTVBoxImporter {
     }
     private func jsPage(_ result: JSSpiderResult, base: URL) -> Page {
         var page = Page()
+        if let endpoint = result.catalog, let first = try? Self.catalogURL(endpoint,page:1) {
+            page.report.catalogs.append(endpoint)
+            page.feeds.append(Feed(url:first,live:false))
+        }
+        if let data = result.document, let parsed = try? parse(data,base:base), !parsed.report.videos.isEmpty {
+            page.report.videos = parsed.report.videos
+            page.report.required = parsed.report.required
+            return page
+        }
         for row in result.videos {
             guard page.report.videos.count < 2000, let raw = row.playURL, !raw.isEmpty,
                   let url = SubscriptionHTTP.resolve(raw,from:base,allowScript:false) else {
@@ -102,23 +119,26 @@ struct BuiltInTVBoxImporter {
         return ""
     }
     private func parse(_ bytes: Data, base: URL?, live: Bool = false) throws -> Page {
-        guard bytes.count <= Self.cap, let raw = String(data:bytes,encoding:.utf8) else { throw PrismError.malformed }
+        let raw = try SubscriptionDocument.text(bytes)
         let text = raw.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{feff}")))
         var page = Page(), seen = Set<URL>()
-        func feed(_ address: String,live: Bool,cms: Bool = false,script: Bool = false) {
-            guard var url = SubscriptionHTTP.resolve(address,from:base,allowScript:script), page.feeds.count < 64 else {
+        var counts = [0,0,0]
+        func feed(_ address: String,live: Bool,cms: Bool = false,script: Bool = false,repository: Bool = false) {
+            let slot = repository ? 0:(live ? 2:1)
+            guard counts[slot] < 96, var url = SubscriptionHTTP.resolve(address,from:base,allowScript:script) else {
                 page.report.skipped += 1; return
             }
+            counts[slot] += 1
             if live { page.report.liveFeeds.append(url) }
             if cms { page.report.catalogs.append(url) }
             if cms {
                 guard let first = try? Self.catalogURL(url,page:1) else { return }
                 url = first
             }
-            page.feeds.append(Feed(url:url,live:live,script:script))
+            page.feeds.append(Feed(url:url,live:live,script:script,repository:repository))
         }
         func add(_ link: String,_ title: String,_ label: String,_ meta: String,_ logo: String,_ channel: Bool,
-                 playlist: Bool = false) {
+                 playlist: Bool = false, series: String = "", ordinal: Int? = nil) {
             let provided = link.capture(#"(?:提取码|密码|访问码)[：:\s]+([A-Za-z0-9]{4,12})"#,1)
             let link = link.replacingPattern(#"\s*(?:提取码|密码|访问码)[：:\s]+[A-Za-z0-9]{4,12}.*$"#,with:"")
             if let linkURL = URL(string:link), let hint = DriveShelf.provider(linkURL) {
@@ -144,6 +164,16 @@ struct BuiltInTVBoxImporter {
             let art = SubscriptionHTTP.resolve(logo,from:base)
             page.report.videos.append(TVBoxVideo(name:String(name.prefix(180))+suffix,url:url,drive:drive,
                                                 live:channel,logo:art,playlist:hls,passcode:drive == nil ? nil : pass))
+            let index = page.report.videos.count - 1
+            if !channel {
+                if !meta.isEmpty { page.report.videos[index].remarks = String(meta.prefix(128)) }
+                if let number = ep.flatMap(Int.init) ?? ordinal, number > 0, !title.isEmpty {
+                    page.report.videos[index].seriesTitle = String(title.prefix(180))
+                    page.report.videos[index].seriesID = [base?.host ?? "",base?.path ?? "",series,title].joined(separator:"|").fingerprint
+                    page.report.videos[index].episode = number
+                    if !label.isEmpty { page.report.videos[index].episodeTitle = String(label.prefix(96)) }
+                }
+            }
             seen.insert(url)
         }
         if text.hasPrefix("#EXT") {
@@ -188,7 +218,10 @@ struct BuiltInTVBoxImporter {
         }
         let object: Any
         if text.hasPrefix("<") { object = try CMSXML.read(text) }
-        else { object = try SubscriptionDocument.json(text) }
+        else {
+            do { object = try SubscriptionDocument.json(text) }
+            catch { throw PrismError.malformed }
+        }
         func walk(_ node: Any,depth: Int,kind: String,channel: Bool) {
             guard depth <= 12, page.report.videos.count < 2000 else { page.report.skipped += 1; return }
             if let list = node as? [Any] {
@@ -226,6 +259,10 @@ struct BuiltInTVBoxImporter {
                 }
                 if kind == "sites" { page.report.skipped += 1; return }
             }
+            for repo in row["urls"] as? [ObjectMap] ?? [] {
+                feed(repo.str("url"),live:false,repository:true)
+            }
+            if let sites = row["sites"] { walk(sites,depth:depth+1,kind:"sites",channel:false) }
             let title = row.str("vod_name","title","name")
             let meta = row.str("vod_remarks","quality","resolution")
             let logo = row.str("vod_pic","logo","tvg-logo","pic","poster")
@@ -238,16 +275,23 @@ struct BuiltInTVBoxImporter {
                     } else { feed(value,live:true) }
                 } else if key == "url" { add(value,title,"",meta,logo,channel) }
                 else {
-                    for group in value.components(separatedBy:"$$$") {
-                        for part in group.split(separator:"#") {
+                    let groups = value.components(separatedBy:"$$")
+                    for group in groups {
+                        let parts = group.split(separator:"#")
+                        for (index,part) in parts.enumerated() {
+                            // Named chapters, specials and dated variety shows
+                            // still belong to this record. Number within a line,
+                            // so alternative encodes do not add extra episodes.
+                            let ordinal = parts.count > 1 || groups.count > 1 ? index+1:nil
                             let fields = part.split(separator:"$",maxSplits:1,omittingEmptySubsequences:false)
-                            add(String(fields.last ?? ""),title,fields.count > 1 ? String(fields[0]):"",meta,logo,channel)
+                            add(String(fields.last ?? ""),title,fields.count > 1 ? String(fields[0]):"",meta,logo,channel,
+                                series:row.str("vod_id","id"),ordinal:ordinal)
                         }
                     }
                 }
             }
             for link in row["urls"] as? [String] ?? [] { add(link,title,"",meta,logo,channel) }
-            for key in ["vod_list","list","data","videos","groups","channels","lives","sites"] {
+            for key in ["vod_list","list","data","videos","groups","channels","lives"] {
                 if let child = row[key] { walk(child,depth:depth+1,kind:key,channel:channel || key == "lives" || key == "channels") }
             }
         }
@@ -297,7 +341,7 @@ struct BuiltInTVBoxImporter {
         let parsed = try parse(response.data,base:response.response.url ?? url)
         if !parsed.report.videos.isEmpty { return parsed.report.videos }
         // Search responses may omit the play field until a detail lookup.
-        guard let obj = try? JSONSerialization.jsonObject(with:response.data) as? ObjectMap else { return [] }
+        guard let obj = try? SubscriptionDocument.json(SubscriptionDocument.text(response.data)) as? ObjectMap else { return [] }
         let ids = obj.rows("list").map { $0.str("vod_id","id") }.filter(Endpoint.safeID)
         guard !ids.isEmpty else { return [] }
         let detail = try Self.catalogURL(endpoint,page:1,ids:Array(ids.prefix(20)))
@@ -321,16 +365,30 @@ struct BuiltInTVBoxImporter {
         var result = root.report
         var seen = Set(result.videos.map(\.url))
         var feeds = root.feeds
-        // At most two child levels, 12 distinct fetches, four in flight.
-        // Consume results in document order so equal URLs always win stably.
-        for _ in 0..<2 {
-            var next = [Feed]()
-            let candidates = feeds.filter { visited.count < 13 && visited.insert($0.url).inserted }
-            let queue = Array(candidates.prefix(12-result.fetched-result.failed))
-            result.skipped += feeds.count-queue.count
-            for index in stride(from:0,to:queue.count,by:4) {
+        result.catalogs = []
+        var endpoints = Set<URL>()
+        func remember(_ urls: [URL]) {
+            for url in urls where endpoints.count < 192 && endpoints.insert(url).inserted { result.catalogs.append(url) }
+        }
+        remember(root.report.catalogs)
+        // Resolve repositories first. Only useful results consume the lane's
+        // success budget. Independent attempt/depth caps bound dead feeds.
+        var liveCount = result.videos.filter(\.live).count
+        var vodCount = result.videos.count-liveCount
+        for lane in 0...2 {
+            let budget = [3,16,8][lane]
+            var used = 0, attempts = 0
+            while used < budget && attempts < budget*3 {
                 try Task.checkCancellation()
-                let batch = queue[index..<min(index+4,queue.count)]
+                var batch = [Feed]()
+                while batch.count < min(4,budget-used,budget*3-attempts),
+                      let i = feeds.firstIndex(where:{ $0.lane == lane }) {
+                    let feed = feeds.remove(at:i)
+                    guard feed.depth < 4, visited.insert(feed.url).inserted else { result.skipped += 1; continue }
+                    batch.append(feed)
+                }
+                if batch.isEmpty { break }
+                attempts += batch.count
                 let pages = await withTaskGroup(of:(Int,Child).self) { group in
                     for (i,source) in batch.enumerated() {
                         group.addTask {
@@ -354,7 +412,7 @@ struct BuiltInTVBoxImporter {
                     return list.sorted { $0.0 < $1.0 }
                 }
                 try Task.checkCancellation()
-                for (_,child) in pages {
+                for (index,child) in pages {
                     let page: Page
                     switch child {
                     case .network(let issue): result.issue = issue; result.unreadable += 1; continue
@@ -364,19 +422,27 @@ struct BuiltInTVBoxImporter {
                     }
                     result.fetched += 1
                     result.required.formUnion(page.report.required)
-                    result.catalogs += page.report.catalogs.filter { !result.catalogs.contains($0) }
-                result.android += page.report.android
+                    remember(page.report.catalogs)
+                    result.liveFeeds += page.report.liveFeeds.filter { !result.liveFeeds.contains($0) }
+                    result.android += page.report.android
                     result.jsSites += page.report.jsSites
                     result.lives += page.report.lives
                     result.skipped += page.report.skipped
-                    next += page.feeds
+                    let depth = batch[index].depth
+                    for var feed in page.feeds where feed.lane >= lane {
+                        guard feeds.count < 768 else { result.skipped += 1; break }
+                        feed.depth = depth+1
+                        feeds.append(feed)
+                    }
+                    let playable = page.report.videos.contains { lane == 0 || $0.live == (lane == 2) }
+                    if playable || (lane == 0 && !page.feeds.isEmpty) { used += 1 }
                     for video in page.report.videos {
-                        guard result.videos.count < 2000, seen.insert(video.url).inserted else { result.skipped += 1; continue }
+                        guard (video.live ? liveCount : vodCount) < 4000, seen.insert(video.url).inserted else { result.skipped += 1; continue }
+                        if video.live { liveCount += 1 } else { vodCount += 1 }
                         result.videos.append(video)
                     }
                 }
             }
-            feeds = next
         }
         result.skipped += feeds.count
         return result

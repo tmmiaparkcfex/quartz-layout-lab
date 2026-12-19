@@ -12,6 +12,7 @@ struct DirectStreamTicket {
     var ownedFile: CloudFileHandle?
     var allowLocalHTTP = false
     var privateOrigin: URL?
+    var fallbackURL: URL?
 }
 
 enum RangedHTTP {
@@ -45,7 +46,7 @@ enum RangedHTTP {
         }
     }
     static func read(_ ticket: DirectStreamTicket, _ range: Range<Int64>,
-                     transport: Transport = Transport()) async throws -> (Data,Int64) {
+                     transport: Transport = Transport(),observe: ((Int) -> Void)? = nil) async throws -> (Data,Int64) {
         guard range.lowerBound >= 0, range.upperBound > range.lowerBound,
               range.upperBound-range.lowerBound <= BlockFile.length else { throw PrismError.malformed }
         var url = ticket.url, headers = ticket.headers
@@ -79,6 +80,7 @@ enum RangedHTTP {
                 result = try await transport.media(request,limit:range.count + 65536)
             } else { result = try await transport.send(request,limit:range.count,range:true) }
             try Task.checkCancellation()
+            observe?(result.code)
             let redirects = ticket.privateOrigin == nil ? [302,307,308] : [301,302,303,307,308]
             if redirects.contains(result.code) {
                 guard hop < 5, let location = result.response.value(forHTTPHeaderField:"Location"),
@@ -97,6 +99,11 @@ enum RangedHTTP {
                     headers = external ? [:] : publicHeaders(headers)
                 }
                 url = next
+                continue
+            }
+            if !external, [404,405,410].contains(result.code), let alternate = ticket.fallbackURL,
+               let root = ticket.privateOrigin, root.sameServer(alternate), !seen.contains(alternate.standardized.absoluteString) {
+                url = alternate
                 continue
             }
             let prefix = "bytes " + interval + "/"

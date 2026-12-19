@@ -208,14 +208,19 @@ struct Garage: View {
         Button("移除本机连接",role:.destructive) { source = nil; viewRef = nil; app.remove(c.id) }
     }
     private func controls(_ c: Connection,entries: [LibraryEntry]) -> some View {
-        let views = Set(entries.compactMap(\.serverView)).sorted { $0.name < $1.name }
+        let views = Set((entries.first { !$0.availableViews.isEmpty }?.availableViews ?? []) + entries.compactMap(\.serverView)).sorted { $0.name < $1.name }
         return VStack(alignment:.leading,spacing:8) {
             if !views.isEmpty {
                 ScrollView(.horizontal) {
                     HStack {
                         Button("全部媒体库") { viewRef = nil }.foregroundStyle(viewRef == nil ? Ink.cyan : Ink.primary)
                         ForEach(views) { ref in
-                            Button(ref.name) { viewRef = ref }.foregroundStyle(viewRef == ref ? Ink.cyan : Ink.primary)
+                            Button(ref.name) {
+                                viewRef = ref
+                                if !entries.contains(where:{ $0.serverView == ref }) {
+                                    Task { _ = await app.serverPage(1,source:c.id,view:ref) }
+                                }
+                            }.foregroundStyle(viewRef == ref ? Ink.cyan : Ink.primary)
                         }
                     }.padding(10)
                 }.scrollIndicators(.hidden)

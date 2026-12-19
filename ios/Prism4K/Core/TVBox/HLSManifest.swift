@@ -64,3 +64,38 @@ enum HLSManifest {
         return Data((result.joined(separator:"\n")+"\n").utf8)
     }
 }
+
+enum HLSPlaybackPolicy {
+    static let concurrency = 16
+    static let timeout: TimeInterval = 12
+    static func stalled(_ elapsed: TimeInterval,live: Bool) -> Bool { elapsed >= (live ? 6:25) }
+    static func direct(_ url: URL,live: Bool) -> Bool {
+        live && url.scheme == "https" && url.pathExtension.lowercased() == "m3u8" &&
+        url.query == nil && SubscriptionHTTP.allowed(url)
+    }
+    static func segment(_ data: Data) throws -> Data {
+        guard !data.isEmpty, !data.contains(Data("#EXTM3U".utf8)) else { throw PrismError.denied }
+        let marker = String(decoding:data.dropFirst(4).prefix(4),as:UTF8.self)
+        if data.first == 0xff || data.starts(with:"ID3".utf8) || data.starts(with:"WEBVTT".utf8) ||
+           ["ftyp","moof","styp","sidx","emsg"].contains(marker) { return data }
+        // Use two sync bytes, not a single 'G' (also the first byte of GIF).
+        for i in data.prefix(256).indices where data[i] == 0x47 && i+188 < data.endIndex && data[i+188] == 0x47 {
+            return Data(data[i...])
+        }
+        throw PrismError.denied
+    }
+}
+
+struct LiveLineMetrics {
+    private var samples = [URL:TimeInterval]()
+    mutating func record(_ url: URL,seconds: TimeInterval) {
+        if samples.count >= 512 { samples.removeAll(keepingCapacity:true) }
+        samples[url] = seconds
+    }
+    func preferred(_ urls: [URL]) -> [URL] {
+        var seen = Set<URL>()
+        return urls.filter { seen.insert($0).inserted }.sorted {
+            (samples[$0] ?? 60) < (samples[$1] ?? 60)
+        }
+    }
+}

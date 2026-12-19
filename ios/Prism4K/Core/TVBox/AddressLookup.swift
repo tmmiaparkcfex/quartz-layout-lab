@@ -25,15 +25,36 @@ enum AddressLookup {
         return fields.count == 4 && fields.map(String.init).joined(separator:".") == ip &&
             fields[0] == 198 && (fields[1] == 18 || fields[1] == 19)
     }
+    actor Cache {
+        private var entries = [String:(expires:TimeInterval,values:[String])]()
+        private var pending = [String:Task<[String],Never>]()
+        func check(_ url: URL, now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+                   resolve: @escaping @Sendable (String) -> [String] = { AddressLookup.answers($0) }) async throws {
+            guard let host = url.host?.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:"[]")) else {
+                throw SubscriptionNetworkIssue.resolution
+            }
+            if let hit = entries[host], hit.expires > now {
+                try validate(url,answers:hit.values)
+                return
+            }
+            if let active = pending[host] {
+                try validate(url,answers:await active.value)
+                return
+            }
+            let task = Task.detached(priority:.utility) { resolve(host) }
+            pending[host] = task
+            let values = await task.value
+            pending[host] = nil
+            try validate(url,answers:values)
+            if entries.count >= 512 { entries.removeAll(keepingCapacity:true) }
+            entries[host] = (now+60,values)
+        }
+    }
+    private static let shared = Cache()
     static func preflight(_ url: URL) async throws {
-        guard let name = url.host?.trimmingCharacters(in:CharacterSet(charactersIn:"[]")) else {
-            throw SubscriptionNetworkIssue.resolution
-        }
-        let values = await withCheckedContinuation { completion in
-            DispatchQueue.global(qos:.utility).async { completion.resume(returning:answers(name)) }
-        }
         try Task.checkCancellation()
-        try validate(url,answers:values)
+        try await shared.check(url)
+        try Task.checkCancellation()
     }
     static func answers(_ name: String) -> [String] {
         #if os(Windows)

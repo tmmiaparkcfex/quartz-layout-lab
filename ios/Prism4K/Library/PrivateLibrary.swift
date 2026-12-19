@@ -63,6 +63,10 @@ struct Connection: Codable, Identifiable {
             else { input = .subscription(video.url) }
             var item = entry(video.url.absoluteString,video.name,input,poster:video.logo)
             item.subscription = video
+            if let overview = video.remarks { item.movie.overview = overview }
+            if let key = video.seriesID, let title = video.seriesTitle, let ep = video.episode {
+                setSeries(&item,key:key,title:title,season:1,number:ep,episode:video.episodeTitle ?? "第\(ep)集",chapters:[])
+            }
             return item
         }
     }
@@ -198,21 +202,21 @@ struct Connection: Codable, Identifiable {
         return MediaCatalog(root:try MediaServer.base(address,confirmed:confirmedHTTP == true),userID:userID ?? "",headers:headers)
     }
     private func emby(_ root: URL) async throws -> [LibraryEntry] {
-        let views = try await server().views()
-        if views.isEmpty { return try await serverPage(1) }
-        var entries = [LibraryEntry]()
-        for view in views {
-            try Task.checkCancellation()
-            do { entries += try await serverPage(1,view:view) }
-            catch MediaServerError.refused { continue }
+        let first = try await server().initial()
+        return first.sections.flatMap { section in
+            serverEntries(section.titles,page:1,view:section.view,available:first.views)
         }
-        return entries
     }
     func serverPage(_ page: Int, view: MediaCatalog.ViewRef? = nil, search: String = "") async throws -> [LibraryEntry] {
         let items = try await server().page(page,view:view?.id,search:search)
-        return items.enumerated().map { index,item in
+        return serverEntries(items,page:page,view:view,available:[])
+    }
+    private func serverEntries(_ items: [MediaCatalog.Title],page: Int,view: MediaCatalog.ViewRef?,
+                               available: [MediaCatalog.ViewRef]) -> [LibraryEntry] {
+        items.enumerated().map { index,item in
             var row = entry(item.id,item.name,.server(item.id),poster:item.poster)
             row.serverView = view
+            row.availableViews = available
             row.serverOrder = (page-1)*60 + index
             row.movie.year = item.year
             row.movie.overview = item.overview
@@ -309,6 +313,7 @@ private final class DAVLinks: NSObject, XMLParserDelegate {
 
 struct LibraryEntry {
     var serverView: MediaCatalog.ViewRef?
+    var availableViews = [MediaCatalog.ViewRef]()
     var serverOrder: Int?
     var movie: Movie
     var subscription: TVBoxVideo?

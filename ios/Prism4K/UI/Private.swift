@@ -107,7 +107,10 @@ struct AddSource: View {
         let user = type == .smb || type == .dav || (server && !api)
         return VStack(spacing:12) {
             TextField(type == .smb ? "主机/共享名/目录" : "服务器地址（可含服务路径）",text:$entry.address).keyboardType(.URL).padding().pane(16).accessibilityIdentifier("serverAddress")
-                .onChange(of:entry.address) { _ in confirmed = false }
+                .onChange(of:entry.address) { _ in confirmed = false; task?.cancel() }
+            if server && entry.address.lowercased().hasPrefix("http://") {
+                Text("HTTP 明文连接 · 确认风险后才发送登录信息").font(.caption).foregroundStyle(Ink.gold)
+            }
             if user { TextField("用户名",text:$entry.username).padding().pane(16).accessibilityIdentifier("serverUser") }
             SecureField(user ? "密码" : "专用 API Token",text:$entry.secret).padding().pane(16)
             if server {
@@ -124,7 +127,6 @@ struct AddSource: View {
                 entry.confirmedHTTP = confirmed
                 entry.clientName = clientName
                 connect(entry)
-                if server { entry.secret = ""; entry.username = "" }
             } label: { Text("连接媒体库").cta() }
         }.autocorrectionDisabled().textInputAutocapitalization(.never)
     }
@@ -134,7 +136,18 @@ struct AddSource: View {
         task = Task {
             do {
                 var draft = value
+                if draft.isMediaServer && !draft.address.contains("://") {
+                    let origin = try await MediaServer().discover(draft.address)
+                    try Task.checkCancellation()
+                    if origin.scheme == "http" {
+                        entry.address = origin.absoluteString
+                        status = "仅检测到 HTTP，尚未发送登录信息"
+                        return
+                    }
+                    draft.address = origin.absoluteString
+                }
                 try await draft.authorize(api:api)
+                if draft.isMediaServer && !Task.isCancelled { entry.secret = ""; entry.username = "" }
                 try Task.checkCancellation()
                 try await app.add(draft)
             }
@@ -197,7 +210,7 @@ struct MoreSettings: View {
     // 内置全网聚合弹幕源，已移除「自定义弹幕源」设置项（老板拍板极简）。
     private var credits: some View {
         VStack(alignment:.leading,spacing:10) {
-            Text("关于 Prism · 4.6.1").font(Ink.section).foregroundStyle(.white)
+            Text("关于 Prism · 4.6.2").font(Ink.section).foregroundStyle(.white)
             // Original, unaltered blue_short from https://www.themoviedb.org/about/logos-attribution
             Image("TMDBMark").renderingMode(.original).resizable().scaledToFit().frame(width:108)
                 .accessibilityLabel("TMDB")

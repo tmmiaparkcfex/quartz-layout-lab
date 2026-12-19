@@ -26,6 +26,13 @@ struct ReleaseName {
 
 struct BuiltInTMDBScraper {
     let key: String
+    init(key: String,http: EngineHTTP = EngineHTTP(),cache: EngineCache = EngineCache()) {
+        let manual = key.trimmingCharacters(in:.whitespacesAndNewlines)
+        let bundled = Bundle.main.object(forInfoDictionaryKey:"PrismTMDBKey") as? String
+        self.key = manual.isEmpty ? (bundled ?? "").trimmingCharacters(in:.whitespacesAndNewlines) : manual
+        self.http = http
+        self.cache = cache
+    }
     var http = EngineHTTP()
     var cache = EngineCache()
     private func fetch(_ path: String,_ q: [String:String] = [:],language: String = "zh-CN") async throws -> ObjectMap {

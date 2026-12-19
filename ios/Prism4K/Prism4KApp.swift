@@ -137,13 +137,21 @@ struct FocusCard {
     func libraryEntry(for id: String) -> LibraryEntry? {
         library[id] ?? livePlaybackEntries[id]
     }
+    var liveMetrics = LiveLineMetrics()
     func playLive(_ channel: LiveChannel) {
-        let matching = library.values.filter { entry in
+        let candidates = library.values.filter { entry in
             guard let sub = entry.subscription, sub.live else { return false }
             let canonical = LiveChannelGuide.canonicalName(sub.name)
             let key = canonical.normalizedTitle.isEmpty ? sub.name.normalizedTitle : canonical.normalizedTitle
             return key == channel.id
         }.sorted { $0.movie.id < $1.movie.id }
+        var byURL = [URL:LibraryEntry]()
+        let urls = candidates.compactMap { entry -> URL? in
+            guard let url = entry.subscription?.url else { return nil }
+            if byURL[url] == nil { byURL[url] = entry }
+            return url
+        }
+        let matching = liveMetrics.preferred(urls).compactMap { byURL[$0] }
         guard let first = matching.first else { notice("直播频道不可用"); return }
         var movie = Movie(tmdb_id:0,media_type:"tv",title:channel.name)
         movie.localID = "live-"+channel.id
@@ -211,7 +219,7 @@ struct FocusCard {
     }
     func switchPart(_ part: Selection) {
         guard part.movie.localID != nil else { play(part.movie,selection:part); return }
-        guard let row = library[part.movie.id] else { notice("片库中未找到该集"); return }
+        guard let row = libraryEntry(for:part.movie.id) else { notice("片库中未找到该集"); return }
         if case .server = row.input {
             guard part.episode?.serverID != nil else { notice("请先选择剧集"); return }
             playing = part
@@ -224,7 +232,7 @@ struct FocusCard {
         }
         // Multiple encodes can match the same episode. Keep the selected
         // file's stable ID (and input) when starting or resuming playback.
-        guard let entry = matches(row) ? row : library.values.first(where:matches) else {
+        guard let entry = matches(row) ? row : (library.values.first(where:matches) ?? livePlaybackEntries.values.first(where:matches)) else {
             notice("片库中未找到该集"); return
         }
         var movie = entry.movie
@@ -533,21 +541,29 @@ struct FocusCard {
         return results
     }
     func catalogPage(_ page: Int, query: String, source: String? = nil) async -> [Movie] {
-        var results = [Movie](), seen = Set<String>()
+        var results = [LibraryEntry](), seen = Set<String>()
         for c in connections where c.kind == .tvbox && (source == nil || c.id == source) {
             let importer = BuiltInTVBoxImporter(require4K:c.require4K == true)
             let generation = revisions[c.id]
-            for endpoint in (c.catalogs ?? []).prefix(6) {
-                if Task.isCancelled { return [] }
-                guard let videos = try? await importer.catalog(endpoint,page:page,query:query),
-                      generation == revisions[c.id], !Task.isCancelled else { continue }
+            let catalogs = c.catalogs ?? []
+            for offset in stride(from:0,to:catalogs.count,by:4) {
+                guard !Task.isCancelled, generation == revisions[c.id] else { return [] }
+                let videos = await withTaskGroup(of:[TVBoxVideo].self) { group in
+                    for endpoint in catalogs.dropFirst(offset).prefix(4) {
+                        group.addTask { (try? await importer.catalog(endpoint,page:page,query:query)) ?? [] }
+                    }
+                    var rows = [TVBoxVideo]()
+                    for await batch in group { rows += batch }
+                    return rows
+                }
+                guard !Task.isCancelled, generation == revisions[c.id] else { return [] }
                 for row in c.subscriptionEntries(videos) where seen.insert(row.movie.id).inserted {
                     if query.isEmpty { library[row.movie.id] = row } else { livePlaybackEntries[row.movie.id] = row }
-                    results.append(row.movie)
+                    results.append(row)
                 }
             }
         }
-        return results
+        return grouped(results)
     }
     var continuing: [Movie] {
         var seen = Set<String>()

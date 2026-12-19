@@ -95,6 +95,7 @@ def check_workflow(workflow):
 def config(data):
     info = plistlib.loads(data)
     require("PrismMovieKey" not in info and info.get("Pan115ClientID") in (None, "", "$(PAN115_CLIENT_ID)"), "plist_private")
+    require(info.get("PrismTMDBKey", "") == "", "plist_metadata")
     require(info.get("PrismDanmakuBaseURL", "") == "", "plist_service")
     check_text(data)
     # Binary plists can store non-ASCII keys and strings in UTF-16.

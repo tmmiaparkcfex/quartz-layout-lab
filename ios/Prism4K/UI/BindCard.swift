@@ -43,7 +43,11 @@ struct PassFace: View {
                 Spacer(minLength:0)
                 Image(systemName:"arrow.up.right").font(.caption2.weight(.medium))
             }
-        }.padding(.horizontal,11).frame(height:76)
+            if drive.requiresApp {
+                Text("可通过 OpenList 挂载或自备开放平台应用").font(.caption2)
+                    .foregroundStyle(.white.opacity(0.88)).lineLimit(2).minimumScaleFactor(0.8)
+            }
+        }.padding(.horizontal,11).frame(height:drive.requiresApp ? 112:76)
             .background {
                 ZStack {
                     LinearGradient(colors:[color.opacity(0.92),color.opacity(0.40),Ink.black.opacity(0.88)],
@@ -72,6 +76,7 @@ struct BindCard: View {
     @StateObject private var authorization = OfficialAuthorization()
     @State private var message = ""
     @State private var pending = false
+    @State private var loginGeneration = UUID()
     @State private var operation: Task<Void,Never>?
     @State private var path: [DriveNode] = []
     @State private var items: [DriveNode] = []
@@ -80,7 +85,7 @@ struct BindCard: View {
     @State private var showMore = false
     @State private var appeared = false
 
-    private var qrKey: String { "\(drive?.rawValue ?? "")|\(challenge ?? "")|\(appLink?.absoluteString ?? "")" }
+    private var qrKey: String { "\(loginGeneration)|\(drive?.rawValue ?? "")|\(challenge ?? "")|\(appLink?.absoluteString ?? "")" }
     private var primaryDrives: [Drive] { Drive.primaryChinese }
     private var secondaryDrives: [Drive] { Drive.secondaryGateways }
 
@@ -94,7 +99,7 @@ struct BindCard: View {
                 } else if drive == .openlist {
                     openListBox(drive)
                 } else {
-                    scannerBox(drive)
+                    scannerBox(drive).id(drive)
                 }
             } else {
                 front.padding(16).frame(maxWidth:382,maxHeight:690)
@@ -108,6 +113,9 @@ struct BindCard: View {
         .onAppear {
             appeared = true
             if let initial = app.initialDrive { app.initialDrive = nil; flip(initial) }
+        }
+        .onChange(of:app.initialDrive) { next in
+            if let next { app.initialDrive = nil; flip(next) }
         }
         .onDisappear { stop() }
         .accessibilityAddTraits(.isModal)
@@ -142,7 +150,7 @@ struct BindCard: View {
                     } label: {
                         HStack(spacing:6) {
                             Image(systemName:"globe").font(.caption)
-                            Text("更多国际与自建网关（OpenList / PikPak）").font(.caption.weight(.semibold))
+                            Text(Drive.moreLabel).font(.caption.weight(.semibold)).lineLimit(2).minimumScaleFactor(0.8)
                             Spacer(minLength:0)
                             Image(systemName:"chevron.down").font(.caption2)
                                 .rotationEffect(.degrees(showMore ? 180:0))
@@ -242,7 +250,7 @@ struct BindCard: View {
         .shadow(color:color.opacity(0.38),radius:22,y:12)
         .scaleEffect(appeared ? 1:0.86).opacity(appeared ? 1:0)
         .accessibilityElement(children:.contain).accessibilityIdentifier("qrBox")
-        .task(id:qrKey) { await buildQR(drive) }
+        .task(id:qrKey) { [gen = loginGeneration] in await buildQR(drive,gen) }
         .simultaneousGesture(DragGesture(minimumDistance:10).onEnded { value in
             if value.translation.height > 64 || value.predictedEndTranslation.height > 150 { close() }
         })
@@ -252,12 +260,17 @@ struct BindCard: View {
         }
     }
 
-    @MainActor private func buildQR(_ drive: Drive) async {
+    @MainActor private func buildQR(_ drive: Drive,_ gen: UUID) async {
+        guard drive.acceptsCallback(gen,current:loginGeneration,selected:self.drive,cancelled:Task.isCancelled) else { return }
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-PrismUITest") { return }
+        #endif
         qrImage = nil
-        let source = appLink?.absoluteString ?? challenge ?? ""
-        if !source.isEmpty {
-            if let target = appLink, !drive.acceptsAuthorization(target) { message = "非受信任的授权地址"; return }
-            qrImage = Self.renderQR(source)
+        if let target = appLink {
+            guard drive.acceptsAuthorization(target) else { message = "非受信任的授权地址"; return }
+            qrImage = Self.renderQR(target.absoluteString)
+        } else if drive == .pan115, let code = shortCode(challenge) {
+            qrImage = Self.renderQR(code)
         }
     }
 
@@ -377,15 +390,22 @@ struct BindCard: View {
     }
     private func disconnect(_ drive: Drive) {
         stop()
+        let gen = loginGeneration
         operation = Task {
+            guard drive.acceptsCallback(gen,current:loginGeneration,selected:self.drive,cancelled:Task.isCancelled) else { return }
             do {
                 try await app.unbind(drive)
+                guard gen == loginGeneration, self.drive == drive, !Task.isCancelled else { return }
                 flip(drive == .openlist ? drive:nil)
-            } catch { message = "解绑未完成，请检查钥匙串权限" }
+            } catch {
+                guard gen == loginGeneration, self.drive == drive, !Task.isCancelled else { return }
+                message = "解绑未完成，请检查钥匙串权限"
+            }
         }
     }
 
     private func stop() {
+        loginGeneration = UUID()
         CinemaKeyboard.dismiss()
         operation?.cancel()
         operation = nil
@@ -409,6 +429,8 @@ struct BindCard: View {
     }
     private func close() {
         stop()
+        drive = nil; path = []; items = []; loaded = false
+        secret = ""; address = ""; clientID = ""; filter = ""; showMore = false
         app.pending = nil
         app.initialDrive = nil
         withAnimation(Motion.stage) { app.binding = false; app.drives = Drives.bound }
@@ -435,18 +457,24 @@ struct BindCard: View {
             return
         }
         pending = true
+        let gen = loginGeneration
         operation = Task {
+            guard drive.acceptsCallback(gen,current:loginGeneration,selected:self.drive,cancelled:Task.isCancelled) else { return }
             defer {
-                if !Task.isCancelled {
+                if gen == loginGeneration, self.drive == drive, !Task.isCancelled {
                     pending = false
                     authorization.close()
                 }
             }
             for await state in attempt.login() {
-                guard !Task.isCancelled else { return }
+                guard gen == loginGeneration, self.drive == drive, !Task.isCancelled else { return }
                 switch state {
                 case .unavailable: challenge = nil; appLink = nil; qrImage = nil; message = "无法验证授权，请重新获取或检查开放平台配置"; return
                 case .code(let text,let url):
+                    qrImage = nil
+                    if let url, !drive.acceptsAuthorization(url) {
+                        challenge = nil; appLink = nil; message = "非受信任的授权地址"; return
+                    }
                     challenge = text
                     appLink = url
                 case .success:
@@ -466,21 +494,23 @@ struct BindCard: View {
                     return
                 }
             }
-            if !Task.isCancelled { message = "授权未完成，请重新获取" }
+            if gen == loginGeneration, self.drive == drive, !Task.isCancelled { message = "授权未完成，请重新获取" }
         }
     }
     private func browse(_ drive: Drive,_ next: [DriveNode]) {
         stop()
         pending = true
+        let gen = loginGeneration
         operation = Task {
-            defer { if !Task.isCancelled { pending = false } }
+            guard drive.acceptsCallback(gen,current:loginGeneration,selected:self.drive,cancelled:Task.isCancelled) else { return }
+            defer { if gen == loginGeneration, self.drive == drive, !Task.isCancelled { pending = false } }
             do {
                 let client = try AccountStore.device.session(drive)
                 let rows = try await client.directory(next.last?.id)
-                try Task.checkCancellation()
+                guard gen == loginGeneration, self.drive == drive, !Task.isCancelled else { return }
                 path = next; items = rows; loaded = true; filter = ""
             } catch {
-                if !Task.isCancelled {
+                if gen == loginGeneration, self.drive == drive, !Task.isCancelled {
                     app.drives = Drives.bound
                     message = "目录读取失败，请检查授权或网络"
                 }
@@ -496,13 +526,16 @@ struct BindCard: View {
         c.address = path.last?.id ?? ""
         c.enrich = false
         pending = true
+        let gen = loginGeneration
         operation = Task {
-            defer { if !Task.isCancelled { pending = false } }
+            guard drive.acceptsCallback(gen,current:loginGeneration,selected:self.drive,cancelled:Task.isCancelled) else { return }
+            defer { if gen == loginGeneration, self.drive == drive, !Task.isCancelled { pending = false } }
             do {
                 try await app.add(c)
+                guard gen == loginGeneration, self.drive == drive, !Task.isCancelled else { return }
                 close()
             } catch {
-                if !Task.isCancelled {
+                if gen == loginGeneration, self.drive == drive, !Task.isCancelled {
                     app.drives = Drives.bound
                     message = "导入失败，请检查目录、文件与访问权限"
                 }

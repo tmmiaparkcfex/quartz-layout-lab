@@ -143,32 +143,70 @@ struct Transport {
             return reply.data
         }
 
-        private final class Router: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-            private let lock = NSLock()
-            private var operations = [Int:Transfer]()
-            func register(_ op: Transfer,for task: URLSessionTask) {
-                lock.lock(); defer { lock.unlock() }
-                operations[task.taskIdentifier] = op
+    }
+
+    /// Anonymous media only. A transfer owns its own bounded body, never
+    /// authentication, cookies, shared cache state or implicit redirects.
+    final class Pool: @unchecked Sendable {
+        private let router = Router()
+        private let session: URLSession
+        init(protocols: [AnyClass]? = nil) {
+            let config = URLSessionConfiguration.ephemeral
+            config.httpShouldSetCookies = false
+            config.httpCookieStorage = nil
+            config.urlCredentialStorage = nil
+            config.urlCache = nil
+            config.requestCachePolicy = .reloadIgnoringLocalCacheData
+            config.httpMaximumConnectionsPerHost = 16
+            config.timeoutIntervalForRequest = 12
+            config.timeoutIntervalForResource = 12
+            if let protocols { config.protocolClasses = protocols }
+            session = URLSession(configuration:config,delegate:router,delegateQueue:nil)
+        }
+        func close() { session.invalidateAndCancel() }
+        deinit { close() }
+        func send(_ request: URLRequest,limit: Int) async throws -> Reply {
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains(where:{ ["-PrismColdOffline","-PrismUITest"].contains($0) }) {
+                throw URLError(.notConnectedToInternet)
             }
-            private func get(_ task: URLSessionTask,finish: Bool = false) -> Transfer? {
-                lock.lock(); defer { lock.unlock() }
-                return finish ? operations.removeValue(forKey:task.taskIdentifier):operations[task.taskIdentifier]
-            }
-            func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                            newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-                completionHandler(nil)
-            }
-            func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-                            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-                guard let op = get(dataTask) else { completionHandler(.cancel); return }
-                op.urlSession(session,dataTask:dataTask,didReceive:response,completionHandler:completionHandler)
-            }
-            func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-                get(dataTask)?.urlSession(session,dataTask:dataTask,didReceive:data)
-            }
-            func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-                get(task,finish:true)?.urlSession(session,task:task,didCompleteWithError:error)
-            }
+            #endif
+            try Task.checkCancellation()
+            let op = Transfer(limit,range:false)
+            let task = session.dataTask(with:request)
+            router.register(op,for:task)
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { op.start(task,$0) }
+            } onCancel: { op.cancel() }
+        }
+    }
+
+    private final class Router: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var operations = [Int:Transfer]()
+        func register(_ op: Transfer,for task: URLSessionTask) {
+            lock.lock(); defer { lock.unlock() }
+            operations[task.taskIdentifier] = op
+        }
+        private func get(_ task: URLSessionTask,finish: Bool = false) -> Transfer? {
+            lock.lock(); defer { lock.unlock() }
+            return finish ? operations.removeValue(forKey:task.taskIdentifier):operations[task.taskIdentifier]
+        }
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            guard let op = get(task) else { completionHandler(nil); return }
+            op.urlSession(session,task:task,willPerformHTTPRedirection:response,newRequest:request,completionHandler:completionHandler)
+        }
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            guard let op = get(dataTask) else { completionHandler(.cancel); return }
+            op.urlSession(session,dataTask:dataTask,didReceive:response,completionHandler:completionHandler)
+        }
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            get(dataTask)?.urlSession(session,dataTask:dataTask,didReceive:data)
+        }
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            get(task,finish:true)?.urlSession(session,task:task,didCompleteWithError:error)
         }
     }
 
@@ -194,7 +232,7 @@ struct Transport {
         func start(_ task: URLSessionDataTask, _ completion: CheckedContinuation<Reply,Error>) {
             lock.lock()
             defer { lock.unlock() }
-            guard !cancelled else { completion.resume(throwing:CancellationError()); return }
+            guard !cancelled else { task.cancel(); completion.resume(throwing:CancellationError()); return }
             self.task = task
             callback = completion
             task.resume()

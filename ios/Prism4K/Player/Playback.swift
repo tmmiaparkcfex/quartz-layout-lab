@@ -402,17 +402,27 @@ struct FilmSurface: UIViewRepresentable {
         }
     }
     @MainActor private final class EndFlag { var reached = false }
-    private func playHLS(_ address: URL,position: Double) async throws {
+    private func playHLS(_ address: URL,position: Double,forceRelay: Bool = false) async throws {
         let service = HLSRelay()
         relay = service
-        let url = try await service.open(address)
+        let direct = HLSPlaybackPolicy.direct(address,live:live) && !forceRelay
+        let url = try await service.open(address,direct:direct)
         try Task.checkCancellation()
-        let player = AVPlayer(url:url)
+        let loader = HLSAssetLoader(service:service)
+        let source = AVURLAsset(url:url)
+        if direct { source.resourceLoader.setDelegate(loader,queue:loader.queue) }
+        defer { withExtendedLifetime(loader) {} }
+        let media = AVPlayerItem(asset:source)
+        media.preferredForwardBufferDuration = 4
+        let player = AVPlayer(playerItem:media)
+        player.automaticallyWaitsToMinimizeStalling = true
         native = player
-        // The loopback relay is device-local. Audio routes remain available;
-        // never advertise its capability URL to a remote video receiver.
+        // Neither an asset-loader capability nor the loopback URL may be
+        // advertised to a remote video receiver.
         player.allowsExternalPlayback = false
         player.rate = paused ? 0:Float(speed)
+        let started = clock
+        var measured = false
         var resumed = false, saved = clock, progress = clock, last = -1.0
         guard let asset = player.currentItem else { throw PrismError.empty }
         let ending = EndFlag()
@@ -422,7 +432,15 @@ struct FilmSurface: UIViewRepresentable {
         defer { NotificationCenter.default.removeObserver(observer) }
         while active {
             try Task.checkCancellation()
-            guard asset.status != .failed else { throw PrismError.empty }
+            if asset.status == .failed {
+                if direct && !measured && clock-started < 3 {
+                    // Some system versions require an HTTP resource for segments.
+                    player.pause()
+                    await service.close()
+                    return try await playHLS(address,position:position,forceRelay:true)
+                }
+                throw PrismError.empty
+            }
             if nativeLive == nil, let isLive = await service.live {
                 nativeLive = isLive
                 if isLive {
@@ -443,6 +461,10 @@ struct FilmSurface: UIViewRepresentable {
             }
             let now = player.currentTime().seconds, duration = asset.duration.seconds
             if asset.status == .readyToPlay, now.isFinite {
+                if live && !measured && now > 0 {
+                    store.liveMetrics.record(address,seconds:clock-started)
+                    measured = true
+                }
                 frame.loaded = true; frame.position = now
                 frame.duration = duration.isFinite ? duration:0
                 if let bps = asset.accessLog()?.events.last?.observedBitrate, bps.isFinite && bps > 0 {
@@ -462,7 +484,7 @@ struct FilmSurface: UIViewRepresentable {
                 checkSkips()
             }
             if paused || (now.isFinite && now != last) { progress = clock; last = now }
-            if clock-progress > 25 { throw PrismError.empty }
+            if HLSPlaybackPolicy.stalled(clock-progress,live:live) { throw PrismError.empty }
             try await Task.sleep(for:.milliseconds(250))
         }
     }
@@ -514,7 +536,6 @@ struct FilmSurface: UIViewRepresentable {
         var position = live ? 0 : (store.history[item.id]?.time ?? 0)
         let choices = [local.input] + local.backups
         var branches = (0..<choices.count).map { (line+$0)%choices.count }
-        if live { branches += branches }
         var switching = false
         while active && !Task.isCancelled && !branches.isEmpty {
             let reason: String
@@ -583,7 +604,7 @@ struct FilmSurface: UIViewRepresentable {
                     }
                     let moving = dragging || f.seeking || clock < seekGuard
                     let phase: StallGate.Phase = paused ? .paused : (moving ? .seeking : .playing)
-                    let decision = gate.sample(now:clock,position:f.position,phase:phase,hasBackup:!branches.isEmpty)
+                    let decision = gate.sample(now:clock,position:f.position,phase:phase,hasBackup:!branches.isEmpty,live:live)
                     if case .switchAt(let t) = decision {
                         if firstFrame { position = t }
                         switching = true
@@ -593,7 +614,7 @@ struct FilmSurface: UIViewRepresentable {
                         // Keep the last source alive. Recovery may occur; never cycle back to failed sources.
                         store.notice("缓冲中 · 暂无备用线路")
                     }
-                    if !firstFrame && !paused && !dragging && clock-opened > 20 { throw PrismError.empty }
+                    if !firstFrame && !paused && !dragging && clock-opened > (live ? 6:20) { throw PrismError.empty }
                     checkSkips()
                     try await Task.sleep(for:.milliseconds(200))
                 }
@@ -610,7 +631,10 @@ struct FilmSurface: UIViewRepresentable {
             await finishSource()
             guard active, !Task.isCancelled else { return }
             if branches.isEmpty { fault = live ? "直播线路暂不可用，请重试或切换线路":reason; return }
-            if live { try? await Task.sleep(for:.milliseconds(700)) }
+            if live {
+                if case .hls(let failed) = choices[line] { store.liveMetrics.record(failed,seconds:.infinity) }
+                store.notice("直播线路卡顿 · 正在切换备用线路")
+            }
             switching = true
         }
         await finishSource()

@@ -36,7 +36,10 @@ class PublicGateTests(unittest.TestCase):
                 gate.image(raw)
 
     def test_bundled_service_is_private(self):
-        gate.config(plistlib.dumps({"PrismDanmakuBaseURL": ""}))
+        gate.config(plistlib.dumps({"PrismDanmakuBaseURL": "", "PrismTMDBKey": ""}))
+        for invalid in ("fixture", 1, b"fixture"):
+            with self.assertRaisesRegex(gate.Violation, "^plist_metadata$"):
+                gate.config(plistlib.dumps({"PrismTMDBKey": invalid}))
         with self.assertRaisesRegex(gate.Violation, "^plist_service$"):
             gate.config(plistlib.dumps({"PrismDanmakuBaseURL": "http://test.invalid/fixture"}))
         with patch.object(gate, "SERVICE_ORIGIN", hashlib.sha256(b"http://test.invalid").hexdigest()):

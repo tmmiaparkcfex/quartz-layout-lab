@@ -14,17 +14,20 @@ import Darwin
 // Only the explicit TVBox path may use public HTTP. This is not a switch in
 // EngineHTTP, the media server, the keychain, the WebView, or the app's ATS.
 enum SubscriptionNetworkIssue: Error, Equatable {
-    case resolution, redirect, response
+    case resolution, redirect, response, timeout, status(Int)
     var message: String {
         switch self {
         case .resolution: "未解析到允许访问的公网地址，请检查 DNS、代理或网络后重试"
         case .redirect: "来源跳转至受限地址或不安全协议，请核对订阅或联系提供方"
+        case .timeout: "订阅请求超时，请稍后重试"
+        case .status(let code): "站点返回 HTTP \(code)，请核对地址及访问权限"
         case .response: "来源未返回可用内容，请检查服务状态、访问权限和网络"
         }
     }
 }
 struct SubscriptionHTTP {
     var transport = Transport()
+    var pool: Transport.Pool?
     static let agent = "okhttp/3.15"
 
     static func publicIPv4(_ host: String) -> Bool {
@@ -95,25 +98,45 @@ struct SubscriptionHTTP {
         return url
     }
 
-    func get(_ url: URL, limit: Int = BuiltInTVBoxImporter.cap, range: Range<Int64>? = nil, observe: ((Int,Bool) -> Void)? = nil) async throws -> Transport.Reply {
+    private static func anonymousCatalog(_ url: URL) -> Bool {
+        guard let parts = URLComponents(url:url,resolvingAgainstBaseURL:false) else { return false }
+        if parts.query == nil { return true }
+        return (parts.queryItems ?? []).allSatisfy { field in
+            switch field.name {
+            case "ac": return field.value == "detail"
+            case "pg": return field.value.flatMap(Int.init).map { (1...1000).contains($0) } ?? false
+            default: return false
+            }
+        }
+    }
+
+    func get(_ url: URL, limit: Int = BuiltInTVBoxImporter.cap, range: Range<Int64>? = nil, timeout: TimeInterval = 15, observe: ((Int,Bool) -> Void)? = nil) async throws -> Transport.Reply {
         var current = url
-        for hop in 0...3 {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        for hop in 0...5 {
             try Task.checkCancellation()
             guard Self.allowed(current) else { throw PrismError.denied }
-            var req = URLRequest(url:current,timeoutInterval:8)
-            req.setValue(Self.agent,forHTTPHeaderField:"User-Agent")
-            req.setValue("identity",forHTTPHeaderField:"Accept-Encoding")
-            if let range { req.setValue("bytes=\(range.lowerBound)-\(range.upperBound-1)",forHTTPHeaderField:"Range") }
             if transport.protocols == nil { try await AddressLookup.preflight(current) }
+            let remaining = deadline-ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { throw SubscriptionNetworkIssue.timeout }
+            var req = URLRequest(url:current,timeoutInterval:hop == 0 ? timeout:remaining)
+            req.setValue(Self.agent,forHTTPHeaderField:"User-Agent")
+            req.setValue(range == nil ? "gzip, deflate":"identity",forHTTPHeaderField:"Accept-Encoding")
+            if let range { req.setValue("bytes=\(range.lowerBound)-\(range.upperBound-1)",forHTTPHeaderField:"Range") }
             // Preserve original authority for system proxies, SNI and TLS trust.
             // Each redirect starts with a clean request and a new preflight.
             let response: Transport.Reply
-            do { response = try await transport.send(req,limit:limit) }
+            do {
+                if let pool { response = try await pool.send(req,limit:limit) }
+                else { response = try await transport.send(req,limit:limit) }
+            } catch URLError.timedOut { throw SubscriptionNetworkIssue.timeout }
             catch {
                 #if canImport(Network)
                 if current.scheme == "http", let failure = error as? URLError,
                    failure.code == .appTransportSecurityRequiresSecureConnection {
-                    response = try await PublicGET().read(current,limit:limit,range:req.value(forHTTPHeaderField:"Range"))
+                    do {
+                        response = try await PublicGET().read(current,limit:limit,range:req.value(forHTTPHeaderField:"Range"),timeout:remaining)
+                    } catch URLError.timedOut { throw SubscriptionNetworkIssue.timeout }
                 } else { throw error }
                 #else
                 throw error
@@ -122,12 +145,13 @@ struct SubscriptionHTTP {
             if response.code == 200 || (range != nil && response.code == 206) { return response }
             guard [301,302,303,307,308].contains(response.code) else {
                 observe?(response.code,false)
-                throw SubscriptionNetworkIssue.response
+                throw SubscriptionNetworkIssue.status(response.code)
             }
-            guard hop < 3,
+            guard hop < 5,
                   let location = response.response.value(forHTTPHeaderField:"Location"),
                   let next = Self.resolve(location,from:current),
-                  next.scheme == "https" || current.scheme == "http"
+                  next.scheme == "https" || current.scheme == "http" ||
+                    (Self.anonymousCatalog(current) && Self.anonymousCatalog(next) && pool == nil && range == nil)
             else { throw SubscriptionNetworkIssue.redirect }
             observe?(response.code,!Endpoint.sameOrigin(current,next))
             current = next
@@ -139,11 +163,11 @@ struct SubscriptionHTTP {
 // One response per connection, bounded identity/gzip. Reject conflicting framing,
 // truncated messages and over-limit data including chunk framing overhead.
 enum SubscriptionWire {
-    private static func inflateGzip(_ bytes: Data, limit: Int) throws -> Data {
+    private static func inflateBody(_ bytes: Data, limit: Int,bits: Int32) throws -> Data {
         #if canImport(zlib)
         guard !bytes.isEmpty, limit > 0, limit <= 32*1024*1024 else { throw PrismError.malformed }
         var stream = z_stream()
-        guard inflateInit2_(&stream,31,ZLIB_VERSION,Int32(MemoryLayout<z_stream>.size)) == Z_OK else { throw PrismError.malformed }
+        guard inflateInit2_(&stream,bits,ZLIB_VERSION,Int32(MemoryLayout<z_stream>.size)) == Z_OK else { throw PrismError.malformed }
         defer { inflateEnd(&stream) }
         var out = Data(count:limit)
         let status = bytes.withUnsafeBytes { src -> Int32 in
@@ -177,7 +201,7 @@ enum SubscriptionWire {
             fields[key] = line[line.index(after:colon)...].trimmingCharacters(in:.whitespaces)
         }
         let coding = (fields["content-encoding"] ?? "identity").lowercased()
-        guard ["identity","gzip"].contains(coding),
+        guard ["identity","gzip","deflate"].contains(coding),
               let response = HTTPURLResponse(url:url,statusCode:code,httpVersion:"HTTP/1.1",headerFields:fields) else { throw PrismError.malformed }
         var bytes = Data()
         var pos = split.upperBound
@@ -199,7 +223,11 @@ enum SubscriptionWire {
             if let size = fields["content-length"], Int(size) != wire.count-pos { throw PrismError.malformed }
             bytes = Data(wire.dropFirst(pos))
         }
-        if coding == "gzip" { bytes = try inflateGzip(bytes,limit:limit) }
+        if coding == "gzip" { bytes = try inflateBody(bytes,limit:limit,bits:31) }
+        if coding == "deflate" {
+            do { bytes = try inflateBody(bytes,limit:limit,bits:15) }
+            catch { bytes = try inflateBody(bytes,limit:limit,bits:-15) }
+        }
         return .init(data:bytes,response:response)
     }
 }
@@ -215,7 +243,8 @@ final class PublicGET: @unchecked Sendable {
     private var buffer = Data()
     private var stopped = false
 
-    func read(_ url: URL,limit: Int,range: String?,privateRequest: URLRequest? = nil) async throws -> Transport.Reply {
+    func read(_ url: URL,limit: Int,range: String?,privateRequest: URLRequest? = nil,timeout: TimeInterval = 15) async throws -> Transport.Reply {
+        if privateRequest == nil { try await AddressLookup.preflight(url) }
         guard let authorityHost = url.host, let parts = URLComponents(url:url,resolvingAgainstBaseURL:false) else { throw PrismError.denied }
         let host = authorityHost.trimmingCharacters(in:CharacterSet(charactersIn:"[]"))
         return try await withTaskCancellationHandler {
@@ -223,18 +252,11 @@ final class PublicGET: @unchecked Sendable {
                 queue.async { [self] in
                     guard !stopped else { completion.resume(throwing:CancellationError()); return }
                     callback = completion
-                    queue.asyncAfter(deadline:.now()+8) { [self] in finish(.failure(URLError(.timedOut))) }
+                    queue.asyncAfter(deadline:.now()+timeout) { [self] in finish(.failure(URLError(.timedOut))) }
                     DispatchQueue.global(qos:.utility).async { [self] in
-                        let addresses = AddressLookup.answers(host)
-                        var permitted = privateRequest != nil
-                        if privateRequest == nil {
-                            do { try AddressLookup.validate(url,answers:addresses); permitted = true }
-                            catch { permitted = false }
-                        }
-                        let resolved: NWEndpoint.Host? = permitted ? NWEndpoint.Host(host) : nil
+                        let resolved = NWEndpoint.Host(host)
                         queue.async { [self] in
                         guard !stopped else { return }
-                        guard let resolved else { finish(.failure(SubscriptionNetworkIssue.resolution)); return }
                         guard let port = NWEndpoint.Port(rawValue:UInt16(url.port ?? (url.scheme == "https" ? 443:80))) else {
                             finish(.failure(SubscriptionNetworkIssue.resolution)); return
                         }
@@ -247,7 +269,7 @@ final class PublicGET: @unchecked Sendable {
                             let authority = authorityHost + (url.port.map { ":\($0)" } ?? "")
                             let method = privateRequest?.httpMethod ?? "GET"
                         guard ["GET","POST","PROPFIND"].contains(method) else { finish(.failure(PrismError.denied)); return }
-                        var headers = "\(method) \(target) HTTP/1.1\r\nHost: \(authority)\r\nUser-Agent: \(SubscriptionHTTP.agent)\r\nAccept-Encoding: identity\r\nConnection: close\r\n"
+                        var headers = "\(method) \(target) HTTP/1.1\r\nHost: \(authority)\r\nUser-Agent: \(SubscriptionHTTP.agent)\r\nAccept-Encoding: \(privateRequest == nil && range == nil ? "gzip, deflate":"identity")\r\nConnection: close\r\n"
                         for (k,v) in privateRequest?.allHTTPHeaderFields ?? [:] {
                             if k.lowercased() == "accept-encoding" && v == "identity" { continue }
                             guard !["host","content-length","transfer-encoding","connection","accept-encoding"].contains(k.lowercased()),

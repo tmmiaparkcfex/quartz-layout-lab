@@ -344,7 +344,7 @@ final class Screenshots: XCTestCase {
         tap("advanced")
         XCTAssertFalse(element("expandDanmu").exists)
         XCTAssertTrue(app.staticTexts["播放与字幕"].exists)
-        XCTAssertTrue(app.staticTexts["关于 Prism · 4.6.1"].exists)
+        XCTAssertTrue(app.staticTexts["关于 Prism · 4.6.2"].exists)
         XCTAssertEqual(app.buttons["中文优先"].firstMatch.value as? String,"已选")
         XCTAssertFalse(element("danmuInput").exists)
         XCTAssertFalse(element("saveDanmu").exists)
@@ -354,15 +354,14 @@ final class Screenshots: XCTestCase {
         navigate(1)
         tap("addSource")
         tap("personalDrives")
-        for i in 0..<9 { XCTAssertTrue(element("drive"+String(i)).waitForExistence(timeout:5)) }
-        XCTAssertFalse(element("drive9").exists)
+        for i in 0..<6 { XCTAssertTrue(element("drive"+String(i)).waitForExistence(timeout:5)) }
+        for i in 6..<11 { XCTAssertFalse(element("drive"+String(i)).exists) }
         XCTAssertFalse(element("client115").exists)
         XCTAssertFalse(element("openListAddress").exists)
         XCTAssertTrue(element("moreGateways").exists)
         shot("10-BindCard")
         tap("moreGateways")
-        XCTAssertTrue(element("drive9").waitForExistence(timeout:5))
-        XCTAssertTrue(element("drive10").waitForExistence(timeout:5))
+        for i in 6..<11 { XCTAssertTrue(element("drive"+String(i)).waitForExistence(timeout:5)) }
         tap("moreGateways")
         tap("drive0")
         XCTAssertTrue(element("qrBox").waitForExistence(timeout:6))
@@ -393,6 +392,9 @@ final class Screenshots: XCTestCase {
         func visible() {
             XCTAssertTrue(element("driveShelf").waitForExistence(timeout:8))
             XCTAssertTrue(element(cleanup).waitForExistence(timeout:6))
+            XCTAssertTrue(element("quickPass0").waitForExistence(timeout:6))
+            XCTAssertFalse(element("pass0").exists)
+            tap("profileGateways")
             XCTAssertTrue(element("pass0").waitForExistence(timeout:6))
             XCTAssertEqual(element("pass0").label,"百度网盘")
             XCTAssertEqual(element("pass0").value as? String,"订阅源需要")
