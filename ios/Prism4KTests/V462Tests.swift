@@ -68,7 +68,7 @@ final class V462Tests: XCTestCase {
         XCTAssertTrue(vod.allSatisfy { $0.logo?.lastPathComponent == "poster.jpg" && $0.remarks == "HD" })
         XCTAssertEqual(result.catalogs.count,23)
         XCTAssertEqual(result.unreadable,2)
-        let named = Data(#"{"vod_id":"n","vod_name":"剧","vod_play_url":"引子$a.mp4#正片$b.mp4$$引子$c.mp4#正片$d.mp4"}"#.utf8)
+        let named = Data(#"{"vod_id":"n","vod_name":"剧","vod_play_url":"引子$a.mp4#正片$b.mp4$$$引子$c.mp4#正片$d.mp4"}"#.utf8)
         let parts = try importer.extract(named,base:root)
         XCTAssertEqual(Set(parts.compactMap(\.seriesID)).count,1)
         XCTAssertEqual(parts.compactMap(\.episode),[1,2,1,2])
@@ -311,5 +311,25 @@ final class V462Tests: XCTestCase {
         let secure = try await MediaServer(transport:mock).discover("media.invalid:8096")
         XCTAssertEqual(secure.scheme,"https")
         XCTAssertEqual(schemes,["https","http","https"])
+    }
+
+    func testMultiLineDollarSeparatorsKeepBothFirstEpisodes() throws {
+        let body = #"{"list":[{"vod_name":"沙丘","vod_play_url":"第01集$https://a.example/1.m3u8#第02集$https://a.example/2.m3u8$$$第01集$https://b.example/1.m3u8"}]}"#
+        let rows = try importer.extract(Data(body.utf8),base:root)
+        let urls = Set(rows.map(\.url.absoluteString))
+        XCTAssertTrue(urls.contains("https://a.example/1.m3u8"))
+        XCTAssertTrue(urls.contains("https://b.example/1.m3u8"))
+        XCTAssertFalse(urls.contains { $0.hasPrefix("$") })
+    }
+
+    func testCompactNoticeKeepsOnDemandAlongsideAndroidAndLive() {
+        let movie = TVBoxVideo(name:"沙丘",url:URL(string:"https://a.example/1.m3u8")!,drive:nil)
+        let channel = TVBoxVideo(name:"CCTV1",url:URL(string:"https://a.example/live.m3u8")!,drive:nil,live:true)
+        let mixed = TVBoxReport(videos:[movie,channel],android:2)
+        XCTAssertTrue(mixed.compactNotice?.contains("已导入 1 部点播") == true)
+        XCTAssertTrue(mixed.compactNotice?.contains("1 个直播频道") == true)
+        XCTAssertTrue(mixed.compactNotice?.contains("另跳过 2 个安卓 JAR 站点") == true)
+        let jarOnly = TVBoxReport(android:2)
+        XCTAssertEqual(jarOnly.compactNotice,JSSpiderEngine.humanJarGuidance())
     }
 }

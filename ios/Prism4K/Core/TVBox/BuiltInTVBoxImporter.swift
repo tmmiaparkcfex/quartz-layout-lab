@@ -37,15 +37,19 @@ struct TVBoxReport {
         return "\(jar)发现 \(lives) 个直播源。\(imported)，另跳过 \(skipped) 项；子源解析 \(fetched) 个，读取失败 \(unreadable) 个，格式错误 \(malformed) 个。\(jsNote)未探测各条链接，未验证播放。支持苹果 CMS、T4 HTTP、JS、M3U 与 JSON。\(guidance)"
     }
     var compactNotice: String? {
+        let live = Set(videos.filter(\.live).map { LiveChannelGuide.canonicalName($0.name) }).count
+        let onDemand = Set(videos.filter { !$0.live }.map { $0.seriesID ?? $0.url.absoluteString }).count
+        if onDemand > 0 {
+            return "已导入 \(onDemand) 部点播"
+                + (live > 0 ? " · \(live) 个直播频道" : "")
+                + (android > 0 ? "（另跳过 \(android) 个安卓 JAR 站点）" : "")
+        }
         if android > 0 {
-            let live = Set(videos.filter(\.live).map { LiveChannelGuide.canonicalName($0.name) }).count
             let prefix = live > 0 ? "已整理 \(live) 个直播频道。" : ""
             return prefix + JSSpiderEngine.humanJarGuidance()
         }
-        let live = Set(videos.filter(\.live).map { LiveChannelGuide.canonicalName($0.name) }).count
-        let onDemand = Set(videos.filter { !$0.live }.map { $0.seriesID ?? $0.url.absoluteString }).count
         if videos.isEmpty { return nil }
-        return onDemand > 0 ? "已导入 \(onDemand) 部点播" + (live > 0 ? " · \(live) 个直播频道" : "") : "已整理 \(live) 个直播频道"
+        return "已整理 \(live) 个直播频道"
     }
 }
 
@@ -275,7 +279,7 @@ struct BuiltInTVBoxImporter {
                     } else { feed(value,live:true) }
                 } else if key == "url" { add(value,title,"",meta,logo,channel) }
                 else {
-                    let groups = value.components(separatedBy:"$$")
+                    let groups = value.components(separatedBy:"$$$")
                     for group in groups {
                         let parts = group.split(separator:"#")
                         for (index,part) in parts.enumerated() {
